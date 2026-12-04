@@ -41,8 +41,9 @@ async function loadModules() {
   return modules
 }
 
-/** Sessions created by the probe, disposed with the plugin. */
-const stubs = new Map()
+/** Probe sessions; kept on globalThis so a hot-reloaded module shares them. */
+const REGISTRY = Symbol.for('dsh-device-bridge.stubs')
+const stubs = (globalThis[REGISTRY] ??= new Map())
 
 function makeStub(ctx, session, createScope) {
   const inbox = {

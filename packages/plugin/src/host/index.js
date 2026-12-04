@@ -9,7 +9,16 @@ import {
 } from '../protocol.js'
 import { discoverDevices, tailscaleInfo } from './discovery.js'
 import { isLoopback, readJson, requestPath, sendError, sendJson } from './http.js'
-import { createStubSession, disposeStub, streamDemo } from './mirror.js'
+
+/**
+ * The probe module is imported with a cache-busting suffix so its code can be
+ * iterated without restarting the app; its stub registry lives on globalThis.
+ */
+async function loadMirror() {
+  const url = new URL('./mirror.js', import.meta.url)
+  url.searchParams.set('t', String(Date.now()))
+  return import(url.href)
+}
 import { loadState, statePath, updateState } from './state.js'
 
 export const name = 'dsh-device-bridge'
@@ -87,7 +96,7 @@ function unauthorized(res) {
   sendError(res, 401, 'unauthorized', 'This route is local-only.')
 }
 
-async function dispatch(req, res, config) {
+async function dispatch(req, res, config, ctx) {
   const { pathname } = requestPath(req)
   const method = req.method ?? 'GET'
   const state = loadState()
@@ -169,11 +178,30 @@ async function dispatch(req, res, config) {
       return
     }
 
+    // Server-side probe: create a stub and stream without the browser, so a
+    // failure is attributable to the host half alone.
+    if (method === 'POST' && pathname === `${ROUTE_PREFIX}/probe/selftest`) {
+      if (!local) return void unauthorized(res)
+      const trace = []
+      try {
+        const mirror = await loadMirror()
+        const created = await mirror.createStubSession(ctx, {})
+        trace.push(['create', created.sessionId])
+        const streamed = await mirror.streamDemo(ctx, created.sessionId)
+        trace.push(['stream', streamed.frames])
+      } catch (error) {
+        trace.push(['error', String(error && error.stack ? error.stack : error)])
+      }
+      sendJson(res, 200, { trace })
+      return
+    }
+
     // M0 experiments (local only): mirror a session and publish a live stream.
     if (method === 'POST' && pathname === `${ROUTE_PREFIX}/probe/mirror`) {
       if (!local) return void unauthorized(res)
       const body = await readJson(req)
-      const created = await createStubSession(ctx, body)
+      const mirror = await loadMirror()
+      const created = await mirror.createStubSession(ctx, body)
       sendJson(res, 200, created)
       return
     }
@@ -181,7 +209,8 @@ async function dispatch(req, res, config) {
     const streamMatch = new RegExp(`^${ROUTE_PREFIX}/probe/mirror/([^/]+)/stream$`).exec(pathname)
     if (method === 'POST' && streamMatch) {
       if (!local) return void unauthorized(res)
-      const result = await streamDemo(ctx, decodeURIComponent(streamMatch[1]))
+      const mirror = await loadMirror()
+      const result = await mirror.streamDemo(ctx, decodeURIComponent(streamMatch[1]))
       sendJson(res, 200, result)
       return
     }
@@ -189,7 +218,8 @@ async function dispatch(req, res, config) {
     const disposeMatch = new RegExp(`^${ROUTE_PREFIX}/probe/mirror/([^/]+)$`).exec(pathname)
     if (method === 'DELETE' && disposeMatch) {
       if (!local) return void unauthorized(res)
-      disposeStub(decodeURIComponent(disposeMatch[1]))
+      const mirror = await loadMirror()
+      mirror.disposeStub(decodeURIComponent(disposeMatch[1]))
       sendJson(res, 200, { ok: true })
       return
     }
@@ -224,6 +254,6 @@ export function apply(ctx, config) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: prefix,
-    handler: (req, res) => dispatch(req, res, config ?? {}),
+    handler: (req, res) => dispatch(req, res, config ?? {}, ctx),
   }), 'dsh-device-bridge: routes')
 }
