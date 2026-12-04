@@ -15,6 +15,10 @@ const BINARIES = [
 const CACHE_MS = 10_000
 let cache = { at: 0, value: null }
 
+export function tailscaleCandidates() {
+  return [...BINARIES]
+}
+
 async function runStatus() {
   let lastError = null
   for (const bin of BINARIES) {

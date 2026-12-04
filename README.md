@@ -36,6 +36,11 @@ restart before new JavaScript is loaded.
   `devices/:id/revoke`, `probe`, and the M0 probe routes (`probe/mirror`, `probe/selftest`).
 - Pairing: the attached-to device mints a 6-digit code (attach switch gates it); the
   controller posts its device id + public key and keeps the returned token.
+- Tailscale: the status card reports installed/ready state. On macOS, **Install Tailscale**
+  downloads the official package from `pkgs.tailscale.com`, verifies the published sha256
+  and Tailscale's Developer ID Installer signature, then runs `installer` through macOS's
+  administrator prompt and launches the app. Silent elevation is impossible by design;
+  Linux only prints the install command.
 - M0 probe (**Devices → M0 probe**): creates a stub session with a pre-registered Agent
   and streams a synthetic turn. Verified on 2026-12-04: the native chat renders the
   streamed answer and the durable message, with no local agent loop.

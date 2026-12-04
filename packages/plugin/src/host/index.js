@@ -8,8 +8,9 @@ import {
   PROTOCOL_VERSION,
   ROUTE_PREFIX,
 } from '../protocol.js'
-import { discoverDevices, tailscaleInfo } from './discovery.js'
+import { discoverDevices, tailscaleCandidates, tailscaleInfo } from './discovery.js'
 import { isLoopback, readJson, requestPath, sendError, sendJson } from './http.js'
+import { getInstallJob, installSupported, startInstall } from './tailscale-install.js'
 
 /**
  * The probe module is imported with a cache-busting suffix so its code can be
@@ -172,6 +173,7 @@ async function dispatch(req, res, config, ctx) {
           origin,
           peers: info.sameUser.length,
           reachable,
+          installable: installSupported(),
           command,
           installUrl: 'https://tailscale.com/download',
         })
@@ -180,10 +182,54 @@ async function dispatch(req, res, config, ctx) {
           installed: false,
           running: false,
           error: String(error?.message ?? error),
+          installable: installSupported(),
           command,
           installUrl: 'https://tailscale.com/download',
         })
       }
+      return
+    }
+
+    if (method === 'POST' && pathname === `${API_PREFIX}/tailscale/serve`) {
+      if (!local) return void unauthorized(res)
+      const port = req.socket?.localPort ?? 3080
+      const { execFile } = await import('node:child_process')
+      const { promisify } = await import('node:util')
+      const { existsSync } = await import('node:fs')
+      const binary = tailscaleCandidates().find((candidate) => candidate.includes('/') ? existsSync(candidate) : true)
+      try {
+        const result = await promisify(execFile)(binary, [
+          'serve', '--bg', '--set-path', '/dsh-device-bridge', `http://127.0.0.1:${port}`,
+        ], { timeout: 30_000, maxBuffer: 1024 * 1024 })
+        sendJson(res, 200, { ok: true, command: `${binary} serve --bg --set-path /dsh-device-bridge http://127.0.0.1:${port}`, stdout: result.stdout, stderr: result.stderr })
+      } catch (error) {
+        sendJson(res, 200, {
+          ok: false,
+          code: error?.code ?? null,
+          stderr: String(error?.stderr ?? error?.message ?? error),
+          command: `${binary} serve --bg --set-path /dsh-device-bridge http://127.0.0.1:${port}`,
+        })
+      }
+      return
+    }
+
+    if (method === 'POST' && pathname === `${API_PREFIX}/tailscale/install`) {
+      if (!local) return void unauthorized(res)
+      if (!installSupported()) {
+        sendError(res, 400, 'bad-request', 'Automatic install is macOS-only; run the printed command on this host.')
+        return
+      }
+      const jobId = startInstall()
+      sendJson(res, 202, { jobId })
+      return
+    }
+
+    const installJobMatch = new RegExp(`^${API_PREFIX}/tailscale/install/([^/]+)$`).exec(pathname)
+    if (method === 'GET' && installJobMatch) {
+      if (!local) return void unauthorized(res)
+      const job = getInstallJob(decodeURIComponent(installJobMatch[1]))
+      if (!job) { sendError(res, 404, 'not-found', 'Unknown install job.'); return }
+      sendJson(res, 200, job)
       return
     }
 

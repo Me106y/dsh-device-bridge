@@ -121,6 +121,7 @@ window.__ModuleLoader__.load({
       const [pairCode, setPairCode] = React.useState('')
       const [note, setNote] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
+      const [install, setInstall] = React.useState(null)
 
       const load = React.useCallback(async () => {
         try {
@@ -209,6 +210,50 @@ window.__ModuleLoader__.load({
         }
       }, [load])
 
+      const configureServe = React.useCallback(async () => {
+        setNote(null)
+        try {
+          const response = await fetch(`${API}/tailscale/serve`, { method: 'POST' })
+          const body = await response.json()
+          setNote(body.ok
+            ? t('serve 已配置，几秒后重新检测。', 'serve configured; re-checking shortly.')
+            : t('serve 失败（可能需要 sudo）：', 'serve failed (it may need sudo): ') + (body.stderr || body.code || ''))
+          setTimeout(() => void load(), 1500)
+        } catch (error) {
+          setNote(t('serve 失败：', 'serve failed: ') + String(error?.message ?? error))
+        }
+      }, [load])
+
+      const installTailscale = React.useCallback(async () => {
+        setNote(null)
+        try {
+          const response = await fetch(`${API}/tailscale/install`, { method: 'POST' })
+          const body = await response.json()
+          if (!response.ok) throw new Error(body?.error?.message || `HTTP ${response.status}`)
+          setInstall({ id: body.jobId, status: 'running', step: 'queued', log: [] })
+        } catch (error) {
+          setNote(t('安装失败：', 'Install failed: ') + String(error?.message ?? error))
+        }
+      }, [])
+
+      React.useEffect(() => {
+        if (!install || install.status !== 'running') return undefined
+        let alive = true
+        const timer = setInterval(async () => {
+          try {
+            const response = await fetch(`${API}/tailscale/install/${encodeURIComponent(install.id)}`)
+            if (!response.ok) return
+            const job = await response.json()
+            if (!alive) return
+            setInstall(job)
+            if (job.status !== 'running') {
+              void load()
+            }
+          } catch { /* keep polling */ }
+        }, 1000)
+        return () => { alive = false; clearInterval(timer) }
+      }, [install, load])
+
       const runProbe = React.useCallback(async () => {
         if (!pluginCtx) return
         setNote(t('正在创建镜像会话…', 'Creating a mirrored session…'))
@@ -296,10 +341,29 @@ window.__ModuleLoader__.load({
             ts.installed && !ts.reachable
               ? h('div', { className: 'ddb-form' },
                   h('code', { className: 'ddb-code', style: { fontSize: 12, letterSpacing: 0 } }, ts.command),
+                  h('button', { className: 'ddb-btn primary', onClick: () => void configureServe() },
+                    t('运行 serve', 'Run serve')),
                 )
               : null,
-            !ts.installed
-              ? h('div', { className: 'ddb-meta' }, t('先安装 Tailscale，回来点「刷新」重新检测。', 'Install Tailscale, then press Refresh to re-check.'))
+            !ts.installed && ts.installable
+              ? h('div', { className: 'ddb-actions' },
+                  h('button', {
+                    className: 'ddb-btn primary',
+                    disabled: install && install.status === 'running',
+                    onClick: () => void installTailscale(),
+                  }, t('安装 Tailscale（需系统密码）', 'Install Tailscale (asks for your password)')),
+                )
+              : null,
+            install
+              ? h('div', { className: 'ddb-meta' },
+                  t('安装进度：', 'Install: ') + install.step + (install.error ? ' · ' + install.error : ''))
+              : null,
+            install && install.log && install.log.length > 0
+              ? h('div', { className: 'ddb-meta', style: { display: 'block', whiteSpace: 'pre-wrap' } },
+                  install.log.slice(-3).map((line) => line.replace(/^\S+ /, '')).join('\n'))
+              : null,
+            !ts.installed && !ts.installable
+              ? h('div', { className: 'ddb-meta' }, t('此平台不自动安装；请在终端执行上面打印的命令。', 'No automatic install on this platform; run the printed command in a terminal.'))
               : null,
           ),
         ))

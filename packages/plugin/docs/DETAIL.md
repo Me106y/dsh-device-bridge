@@ -19,7 +19,7 @@ Remote conversation mirroring, workspace/session pickers, approvals routed to th
 
 - Both devices log in to the same DeepSeek account and the same Tailscale tailnet.
 - Both devices run DSH 0.2.2-rc.1 or newer with this plugin installed.
-- Tailscale must be installed and running. The plugin walks you through installation, login, and `tailscale serve`; it does not install a system VPN silently.
+- Tailscale must be installed and running. On macOS the plugin can install it for you: it downloads the official package, verifies the published checksum and Tailscale's signature, then asks macOS for administrator approval (a password dialog is unavoidable). It never elevates silently. On Linux it prints the install command.
 
 ## Limitations
 
