@@ -1,4 +1,5 @@
 import { ROUTE_PREFIX } from '../protocol.js'
+import { startBridge } from './bridge.js'
 
 export const name = 'dsh-device-bridge'
 
@@ -16,6 +17,8 @@ async function loadDispatch() {
 
 export function apply(ctx, config) {
   const prefix = String(config?.routePrefix || ROUTE_PREFIX)
+  // Remote surface for `tailscale serve`: bare /v1 paths, its own port.
+  void startBridge(ctx, config ?? {})
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: prefix,

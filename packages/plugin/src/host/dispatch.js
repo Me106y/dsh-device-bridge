@@ -1,3 +1,7 @@
+// The Tailscale CLI binary falls back to launching the GUI when TERM is absent,
+// and a macOS app process has no TERM. Set a placeholder before any spawn.
+if (!process.env.TERM) process.env.TERM = 'dumb'
+
 import { createHash, randomBytes } from 'node:crypto'
 import { hostname } from 'node:os'
 import {
@@ -152,7 +156,7 @@ export async function dispatch(req, res, config, ctx) {
     // Tailscale status and the one command the operator must run.
     if (method === 'GET' && pathname === `${API_PREFIX}/tailscale`) {
       if (!local) return void unauthorized(res)
-      const port = req.socket?.localPort ?? 3080
+      const port = process.env.DSH_DEVICE_BRIDGE_PORT || req.socket?.localPort || 3080
       const command = `tailscale serve --bg --set-path /dsh-device-bridge http://127.0.0.1:${port}`
       try {
         const info = await tailscaleInfo({ force: true })
@@ -203,7 +207,7 @@ export async function dispatch(req, res, config, ctx) {
 
     if (method === 'POST' && pathname === `${API_PREFIX}/tailscale/serve`) {
       if (!local) return void unauthorized(res)
-      const port = req.socket?.localPort ?? 3080
+      const port = process.env.DSH_DEVICE_BRIDGE_PORT || req.socket?.localPort || 3080
       const { execFile } = await import('node:child_process')
       const { promisify } = await import('node:util')
       const { existsSync } = await import('node:fs')

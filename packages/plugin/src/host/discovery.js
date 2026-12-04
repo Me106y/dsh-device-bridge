@@ -34,6 +34,7 @@ async function runStatus() {
         timeout: 4_000,
         maxBuffer: 8 * 1024 * 1024,
         cwd: homedir(),
+        env: { ...process.env, TERM: process.env.TERM || 'dumb' },
       })
       return { bin, status: JSON.parse(stdout) }
     } catch (error) {

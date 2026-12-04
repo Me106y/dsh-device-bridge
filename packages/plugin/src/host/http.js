@@ -33,6 +33,8 @@ export function requestPath(req) {
 }
 
 export function isLoopback(req) {
+  // The bridge listener marks requests it accepts from the tailnet.
+  if (req.__dshDeviceBridgeRemote) return false
   const address = req.socket?.remoteAddress ?? ''
   const bare = address.startsWith('::ffff:') ? address.slice(7) : address
   if (bare === '::1' || bare === '127.0.0.1') return true
