@@ -1,0 +1,9 @@
+{
+  "name": "dsh-device-bridge-workspace",
+  "private": true,
+  "type": "module",
+  "description": "Monorepo for the dsh-device-bridge DSH plugin",
+  "scripts": {
+    "build": "node scripts/check.mjs"
+  }
+}

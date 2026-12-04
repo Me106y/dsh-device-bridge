@@ -1,0 +1,48 @@
+# dsh-device-bridge
+
+Attach this DeepSeek Harness to a DSH running on another device, and work in that device's sessions from here — same native conversation surface, execution stays on the other machine.
+
+**Status: M0 (self-use PoC).** M0 ships discovery, the Devices page, and the wire skeleton. Remote conversation mirroring is M1.
+
+## Layout
+
+```
+packages/plugin/        installable DSH bundle (host + browser halves)
+  index.js              Host entry: /dsh-device-bridge routes on the shared web server
+  client.js             Browser artifact: sidebar entry + Devices page
+  src/host/             routes, state, Tailscale discovery
+  src/protocol.js       wire vocabulary (single source of truth for the Host half)
+  cordis.patch.yml      bundle patch (one row)
+  locale/               plugin-manager metadata (en, zh)
+  docs/DETAIL.md        plugin detail page
+scripts/check.mjs       static checks (manifest, locale, duplicated constants)
+PRD.md                  product requirements and decisions
+```
+
+## Install (development)
+
+```sh
+node scripts/check.mjs
+```
+
+Then install the bundle directory into the current profile with the plugin manager
+(`install_bundle`, target = absolute path of `packages/plugin`), or use
+**Plugins → Add plugin** and pick that directory. A profile change needs a Desktop
+restart before new JavaScript is loaded.
+
+## What M0 does
+
+- Host: `GET /dsh-device-bridge/v1/handshake`, `GET /dsh-device-bridge/v1/devices`,
+  `POST /dsh-device-bridge/v1/devices/:id/revoke`, `GET /dsh-device-bridge/probe`.
+- Discovery: same-user, online peers from `tailscale status --json`, probed over
+  `https://<peer>/dsh-device-bridge/v1/handshake`.
+- Client: **Devices** page in the left sidebar with cards (name, online state,
+  account, version) and a Remove action. **Start conversation** is disabled until M1.
+
+## Security notes (M0)
+
+- Only `/dsh-device-bridge/*` is meant to be exposed (`tailscale serve` path mount).
+- Local-only routes reject non-loopback peers; the Tailscale handshake is open but
+  returns no secrets.
+- M0 keeps the device identity and tokens in `$DSH_HOME/device-bridge/state.json`
+  (0600). M1 moves them to the Harness credential service.

@@ -1,0 +1,16 @@
+{
+  "meta": {
+    "title": "Device bridge",
+    "description": "Attach to a DSH running on another device and drive its sessions from this one.",
+    "detail": "docs/DETAIL.md"
+  },
+  "deviceBridge": {
+    "title": "Devices",
+    "subtitle": "Attach to a DSH running on another device. The session runs there; the surface is here.",
+    "empty": "No devices yet",
+    "refresh": "Refresh",
+    "start": "Start conversation",
+    "remove": "Remove",
+    "online": "Online"
+  }
+}

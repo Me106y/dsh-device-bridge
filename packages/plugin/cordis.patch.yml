@@ -1,0 +1,9 @@
+# dsh-device-bridge: host half. The client half is declared by dsh.client.
+- insert:
+    - id: dsh-device-bridge
+      name: 'dsh-device-bridge'
+      config:
+        enabled: true
+        routePrefix: /dsh-device-bridge
+        discovery: tailscale
+        deviceName: ''
