@@ -149,9 +149,11 @@ async function dispatch(req, res, config, ctx) {
     // Local view of this device: identity, attach switch, paired peers.
     if (method === 'GET' && pathname === `${API_PREFIX}/self`) {
       if (!local) return void unauthorized(res)
+      const origin = `${req.socket?.encrypted ? 'https' : 'http'}://${req.headers.host ?? '127.0.0.1'}`
       sendJson(res, 200, {
         deviceId: state.deviceId,
         name: deviceName(config),
+        origin,
         attachEnabled: state.attach?.enabled !== false,
         paired: Object.values(state.devices ?? {}).map((device) => ({
           id: device.id, name: device.name, dns: device.dns ?? null,
