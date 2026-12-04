@@ -116,6 +116,7 @@ DSH 的 Web 客户端在代码层面被设计为**只连接一个 Host**：`conn
 | Q43 | A 可看到 B 的全部会话（默认最近 50，可搜索） |
 | Q44 | M1 接受审批双弹；远程优先在 M2 |
 | Q45 | 断线时拒绝输入并提示，不做离线队列 |
+| Q47 | 远端面走专用 loopback 桥接监听：`tailscale serve --set-path` 会剥掉前缀，且经 serve 的请求源地址是 127.0.0.1；桥接器只暴露本插件端点，除 handshake 与带码的 pair/request 外一律要求设备 Bearer token |
 | Q46 | Tailscale 安装允许“一键”：插件下载官方 pkg、校验 sha256 与 Apple 签名、拉起 macOS 管理员授权后安装并检测；不做静默提权，Linux 只打印安装命令 |
 
 ---
@@ -358,6 +359,9 @@ A 侧一条会话要能被原生 UI 渲染，靠三个接缝组合：
 | 2026-12-04 | R1：预注册 RemoteAgent 挡住客户端 `activate:true` | **通过**。探针会话打开后没有模型请求/工具调用，桩 Agent 接管。 |
 | 2026-12-04 | R4：自造 `agent/assistant-stream` 被原生聊天栈接受 | **通过**。先写入 `turn/start` + 用户消息 + `step/start`，再逐帧推送，聊天区逐字出现回答。 |
 | 2026-12-04 | R4 的持久化面 | 同时落 `assistant/message` + `step/end` + `turn/end`，整段回答可回看。 |
+| 2026-12-04 | Tailscale 暴露与鉴权 | `https://weimacbook-air.tailc92fe1.ts.net/dsh-device-bridge/v1/handshake` 返回 200；`/v1/self`、`/probe` 无 token 返回 401；经 tailnet 的实际配对成功（paired 1）。 |
+| 2026-12-04 | 一键安装 | 已实现下载 + sha256 + Apple 签名校验 + 管理员授权；本机由用户手动完成安装，自动安装路径未在本会话点击验证。 |
+| 2026-12-04 | 真实双设备发现 | **未验证**：同账号的 `rog`（linux）离线，tailnet 上另一台在线设备属于不同账号，被正确过滤。 |
 
 结论：Q13 的“A 原生渲染 B 的执行”在 0.2.2-rc.5 上成立；R2（内容是否落 A 的磁盘）仍待定。
 

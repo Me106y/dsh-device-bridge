@@ -49,6 +49,14 @@ restart before new JavaScript is loaded.
 - Client: **Devices** page in the left sidebar with cards (name, online state,
   account, version) and a Remove action. **Start conversation** is disabled until M1.
 
+## Verified in M0 (2026-12-04)
+
+- Mirrored-session probe: stub session + pre-registered Agent + synthetic stream renders in the native chat.
+- Tailnet surface: `handshake` answers over `https://<node>.<tailnet>.ts.net/dsh-device-bridge/v1/handshake`;
+  token-gated routes answer 401 without a paired token; pairing through the tailnet succeeds.
+- Dedicated loopback bridge listener (Q47) because `tailscale serve` strips the mount prefix and
+  makes proxied requests look like loopback.
+
 ## Security notes (M0)
 
 - Only `/dsh-device-bridge/*` is meant to be exposed (`tailscale serve` path mount).
