@@ -32,8 +32,13 @@ restart before new JavaScript is loaded.
 
 ## What M0 does
 
-- Host: `GET /dsh-device-bridge/v1/handshake`, `GET /dsh-device-bridge/v1/devices`,
-  `POST /dsh-device-bridge/v1/devices/:id/revoke`, `GET /dsh-device-bridge/probe`.
+- Host: `handshake`, `devices`, `self`, `attach`, `pair/code`, `pair`, `pair/request`,
+  `devices/:id/revoke`, `probe`, and the M0 probe routes (`probe/mirror`, `probe/selftest`).
+- Pairing: the attached-to device mints a 6-digit code (attach switch gates it); the
+  controller posts its device id + public key and keeps the returned token.
+- M0 probe (**Devices → M0 probe**): creates a stub session with a pre-registered Agent
+  and streams a synthetic turn. Verified on 2026-12-04: the native chat renders the
+  streamed answer and the durable message, with no local agent loop.
 - Discovery: same-user, online peers from `tailscale status --json`, probed over
   `https://<peer>/dsh-device-bridge/v1/handshake`.
 - Client: **Devices** page in the left sidebar with cards (name, online state,

@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { hostname } from 'node:os'
 import {
   API_PREFIX,
+  PAIRING_TTL_MS,
   PATHS,
   PLUGIN_VERSION,
   PROTOCOL_VERSION,
@@ -52,6 +53,7 @@ async function handshake(config) {
     name: deviceName(config),
     account,
     accountHash: accountHashValue,
+    attachEnabled: state.attach?.enabled !== false,
     capabilities: CAPABILITIES,
   }
 }
@@ -59,7 +61,16 @@ async function handshake(config) {
 function mergeDevices(state, discovered, config) {
   const byId = new Map()
   for (const device of Object.values(state.devices ?? {})) {
-    byId.set(device.id, { ...device, online: false })
+    byId.set(device.id, {
+      id: device.id,
+      name: device.name,
+      account: device.account ?? null,
+      dns: device.dns ?? null,
+      pluginVersion: device.pluginVersion ?? null,
+      lastSeen: device.lastSeen ?? null,
+      paired: true,
+      online: false,
+    })
   }
   const now = Date.now()
   for (const device of discovered) {
@@ -135,17 +146,105 @@ async function dispatch(req, res, config, ctx) {
       return
     }
 
-    // M1 pairing endpoints: the code is minted locally on the device that is
-    // being attached to, and consumed by a remote pairing request.
-    if (method === 'GET' && pathname === `${API_PREFIX}/pair/code`) {
+    // Local view of this device: identity, attach switch, paired peers.
+    if (method === 'GET' && pathname === `${API_PREFIX}/self`) {
       if (!local) return void unauthorized(res)
+      sendJson(res, 200, {
+        deviceId: state.deviceId,
+        name: deviceName(config),
+        attachEnabled: state.attach?.enabled !== false,
+        paired: Object.values(state.devices ?? {}).map((device) => ({
+          id: device.id, name: device.name, dns: device.dns ?? null,
+          pairedAt: device.pairedAt ?? null, lastSeen: device.lastSeen ?? null,
+        })),
+        pairing: state.pairing && state.pairing.expiresAt > Date.now()
+          ? { expiresAt: state.pairing.expiresAt }
+          : null,
+      })
+      return
+    }
+
+    if (method === 'POST' && pathname === `${API_PREFIX}/attach`) {
+      if (!local) return void unauthorized(res)
+      const body = await readJson(req)
+      updateState((next) => {
+        next.attach = { enabled: body.enabled !== false }
+        return next
+      })
+      sendJson(res, 200, { attachEnabled: body.enabled !== false })
+      return
+    }
+
+    // Mint a pairing code on the device that is being attached to.
+    if (method === 'POST' && pathname === `${API_PREFIX}/pair/code`) {
+      if (!local) return void unauthorized(res)
+      if (state.attach?.enabled === false) {
+        sendError(res, 403, 'forbidden', 'Attach is disabled on this device.')
+        return
+      }
       const code = String(Math.floor(100000 + Math.random() * 900000))
-      const expiresAt = Date.now() + 60_000
+      const expiresAt = Date.now() + PAIRING_TTL_MS
       updateState((next) => {
         next.pairing = { code, expiresAt }
         return next
       })
       sendJson(res, 200, { code, expiresAt })
+      return
+    }
+
+    // A dials the other device: forward the pairing request and keep the token.
+    if (method === 'POST' && pathname === `${API_PREFIX}/pair`) {
+      if (!local) return void unauthorized(res)
+      const body = await readJson(req)
+      if (!body.address || !body.code) {
+        sendError(res, 400, 'bad-request', 'address and code are required.')
+        return
+      }
+      let target
+      try {
+        target = new URL(`${String(body.address).replace(/\/+$/, '')}${PATHS.pairRequest}`)
+        if (target.protocol !== 'https:' && target.protocol !== 'http:') throw new Error('bad protocol')
+      } catch {
+        sendError(res, 400, 'bad-request', 'address must be an http(s) origin.')
+        return
+      }
+      let response
+      try {
+        response = await fetch(target, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            code: String(body.code),
+            deviceId: state.deviceId,
+            name: deviceName(config),
+            publicKey: state.publicKey,
+          }),
+          signal: AbortSignal.timeout(6_000),
+        })
+      } catch (error) {
+        sendError(res, 502, 'offline', `cannot reach ${target.origin}: ${String(error?.message ?? error)}`)
+        return
+      }
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        sendError(res, response.status, payload?.error?.code ?? 'bad-request',
+          payload?.error?.message ?? `HTTP ${response.status}`)
+        return
+      }
+      updateState((next) => {
+        next.devices = next.devices ?? {}
+        next.devices[payload.device.id] = {
+          id: payload.device.id,
+          name: payload.device.name,
+          dns: target.origin,
+          token: payload.token,
+          account: null,
+          pairedAt: Date.now(),
+          lastSeen: Date.now(),
+        }
+        return next
+      })
+      sendJson(res, 200, { device: payload.device })
       return
     }
 
@@ -174,7 +273,11 @@ async function dispatch(req, res, config, ctx) {
         }
         return next
       })
-      sendJson(res, 200, { ok: true, deviceId: body.deviceId, token })
+      sendJson(res, 200, {
+        ok: true,
+        device: { id: state.deviceId, name: deviceName(config) },
+        token,
+      })
       return
     }
 

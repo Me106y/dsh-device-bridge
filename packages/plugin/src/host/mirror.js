@@ -1,7 +1,24 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+
+/**
+ * The plugin runs inside the Desktop main process, where DSH_INSTALL_DIR is not
+ * exported; derive the installation root from the Electron resources path.
+ */
+function installDir() {
+  const candidates = [
+    process.env.DSH_INSTALL_DIR,
+    process.resourcesPath ? join(process.resourcesPath, 'app.asar', 'dsh') : null,
+  ].filter(Boolean)
+  for (const candidate of candidates) {
+    if (existsSync(join(candidate, 'package.json'))) return candidate
+  }
+  throw new Error(`cannot locate the DSH installation (tried ${candidates.join(', ')})`)
+}
 
 /**
  * M0 experiments for the mirrored-session design:
@@ -20,7 +37,7 @@ let modules = null
 
 async function loadModules() {
   if (modules) return modules
-  const requireFromDsh = createRequire(`${process.env.DSH_INSTALL_DIR}/package.json`)
+  const requireFromDsh = createRequire(join(installDir(), 'package.json'))
   const load = async (specifier) => {
     try {
       return await import(specifier)
@@ -37,6 +54,8 @@ async function loadModules() {
     createScope: scope.createScope,
     agentEvents: agent.agentEvents,
     LlmAttemptId: llm.LlmAttemptId ?? ((value) => value),
+    createUserMessage: llm.createUserMessage,
+    createAssistantMessage: llm.createAssistantMessage,
   }
   return modules
 }
@@ -106,11 +125,27 @@ export async function createStubSession(ctx, options = {}) {
   return { sessionId: id, cwd }
 }
 
-/** Publish one live assistant stream: start, deltas, end. */
+/**
+ * Publish one realistic turn: durable envelope, live deltas, durable settlement.
+ * The UI groups live chunks by the durable turn/step opening, so the probe must
+ * create that envelope before streaming.
+ */
 export async function streamDemo(ctx, sessionId, text = '你好，来自另一台设备的会话。') {
   const entry = stubs.get(sessionId)
   if (!entry) throw new Error('unknown stub session')
-  const { agentEvents, LlmAttemptId } = await loadModules()
+  const { agentEvents, LlmAttemptId, createUserMessage, createAssistantMessage } = await loadModules()
+  const { session } = entry
+
+  const opening = session.append([
+    ['turn/start', { turn: 1 }],
+    ['user/message', createUserMessage({
+      content: [{ type: 'text', text: '（设备 A 的探测消息）' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' }],
+    ['step/start', { turn: 1, step: 1 }],
+  ])
+  if (opening.length !== 3) throw new Error('turn envelope append failed')
+
   const dispatch = agentEvents(ctx, entry.stub)
   const attemptId = LlmAttemptId(`probe-${randomUUID()}`)
   let revision = 1
@@ -120,20 +155,41 @@ export async function streamDemo(ctx, sessionId, text = '你好，来自另一�
   const chunks = [...text]
   for (let i = 0; i < chunks.length; i += 1) {
     revision += 1
-    const time = Date.now()
     dispatch.emit('agent/assistant-stream', {
       frame: {
-        type: 'chunk', attemptId, revision, index: i, time,
+        type: 'chunk', attemptId, revision, index: i, time: Date.now(),
         chunk: { type: 'text-delta', index: 0, text: chunks[i] },
       },
     })
+    await new Promise((resolve) => setTimeout(resolve, 90))
   }
   revision += 1
+  const settlement = session.append([[
+    'assistant/message',
+    {
+      turn: 1,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text }],
+        source: { provider: 'device-bridge', model: 'probe' },
+      }),
+      stream: [],
+    },
+    { surfaceOp: 'append' },
+  ]])
+  const seq = settlement[0]?.seq
   dispatch.emit('agent/assistant-stream', {
-    frame: { type: 'end', attemptId, revision, index: chunks.length, outcome: { kind: 'abandoned' } },
+    frame: {
+      type: 'end', attemptId, revision, index: chunks.length,
+      outcome: { kind: 'committed', eventType: 'assistant/message', seq },
+    },
   })
-  entry.handle.flush().catch(() => {})
-  return { sessionId, frames: chunks.length + 2 }
+  session.append([
+    ['step/end', { turn: 1, step: 1 }],
+    ['turn/end', { turn: 1, reason: { kind: 'completed' } }],
+  ])
+  await entry.handle.flush()
+  return { sessionId, frames: chunks.length + 2, seq }
 }
 
 export function disposeStub(sessionId) {

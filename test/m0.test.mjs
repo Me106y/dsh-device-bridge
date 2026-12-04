@@ -78,3 +78,43 @@ test('unknown route answers 404', async () => {
     assert.equal(body.error.code, 'not-found')
   })
 })
+
+test('pairing: mint a code, accept a peer, and show it as paired', async () => {
+  const { ctx, routes } = fakeContext()
+  plugin.apply(ctx, { deviceName: 'test-mac' })
+  await withServer((req, res) => routes[0].handler(req, res), async (base) => {
+    const minted = await (await fetch(`${base}/dsh-device-bridge/v1/pair/code`, { method: 'POST' })).json()
+    assert.match(minted.code, /^\d{6}$/)
+    const accepted = await (await fetch(`${base}/dsh-device-bridge/v1/pair/request`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: minted.code, deviceId: 'peer-1', name: 'peer', publicKey: 'pk' }),
+    })).json()
+    assert.equal(accepted.ok, true)
+    assert.ok(accepted.token.length > 20)
+    assert.equal(accepted.device.name, 'test-mac')
+    const devices = await (await fetch(`${base}/dsh-device-bridge/v1/devices`)).json()
+    const peer = devices.devices.find((device) => device.id === 'peer-1')
+    assert.equal(peer.paired, true)
+    assert.equal(peer.token, undefined, 'tokens must never leave the host')
+  })
+})
+
+test('attach switch off rejects pairing codes', async () => {
+  const { ctx, routes } = fakeContext()
+  plugin.apply(ctx, { deviceName: 'test-mac' })
+  await withServer((req, res) => routes[0].handler(req, res), async (base) => {
+    await fetch(`${base}/dsh-device-bridge/v1/attach`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    })
+    const response = await fetch(`${base}/dsh-device-bridge/v1/pair/code`, { method: 'POST' })
+    assert.equal(response.status, 403)
+    await fetch(`${base}/dsh-device-bridge/v1/attach`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: true }),
+    })
+  })
+})

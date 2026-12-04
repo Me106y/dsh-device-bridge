@@ -25,6 +25,7 @@ function emptyState() {
     ...identity(),
     devices: {},
     pairing: null,
+    attach: { enabled: true },
     tailscale: { serveConfigured: false },
   }
 }
