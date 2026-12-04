@@ -6,4 +6,4 @@
  * (in later milestones) the session bridge.
  */
 export { apply, name } from './src/host/index.js'
-export const inject = ['webServer']
+export const inject = ['webServer', 'sessions', 'sessionPersistence', 'agents']

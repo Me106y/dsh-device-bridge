@@ -9,6 +9,7 @@ import {
 } from '../protocol.js'
 import { discoverDevices, tailscaleInfo } from './discovery.js'
 import { isLoopback, readJson, requestPath, sendError, sendJson } from './http.js'
+import { createStubSession, disposeStub, streamDemo } from './mirror.js'
 import { loadState, statePath, updateState } from './state.js'
 
 export const name = 'dsh-device-bridge'
@@ -165,6 +166,31 @@ async function dispatch(req, res, config) {
         return next
       })
       sendJson(res, 200, { ok: true, deviceId: body.deviceId, token })
+      return
+    }
+
+    // M0 experiments (local only): mirror a session and publish a live stream.
+    if (method === 'POST' && pathname === `${ROUTE_PREFIX}/probe/mirror`) {
+      if (!local) return void unauthorized(res)
+      const body = await readJson(req)
+      const created = await createStubSession(ctx, body)
+      sendJson(res, 200, created)
+      return
+    }
+
+    const streamMatch = new RegExp(`^${ROUTE_PREFIX}/probe/mirror/([^/]+)/stream$`).exec(pathname)
+    if (method === 'POST' && streamMatch) {
+      if (!local) return void unauthorized(res)
+      const result = await streamDemo(ctx, decodeURIComponent(streamMatch[1]))
+      sendJson(res, 200, result)
+      return
+    }
+
+    const disposeMatch = new RegExp(`^${ROUTE_PREFIX}/probe/mirror/([^/]+)$`).exec(pathname)
+    if (method === 'DELETE' && disposeMatch) {
+      if (!local) return void unauthorized(res)
+      disposeStub(decodeURIComponent(disposeMatch[1]))
+      sendJson(res, 200, { ok: true })
       return
     }
 

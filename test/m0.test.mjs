@@ -32,7 +32,7 @@ async function withServer(handler, run) {
 }
 
 test('registers one prefix route and injects webServer', () => {
-  assert.deepEqual(plugin.inject, ['webServer'])
+  assert.ok(plugin.inject.includes('webServer'))
   const { ctx, routes } = fakeContext()
   plugin.apply(ctx, {})
   assert.equal(routes.length, 1)

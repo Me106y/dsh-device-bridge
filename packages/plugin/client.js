@@ -17,7 +17,9 @@ window.__ModuleLoader__.load({
 
     const PANEL_ID = 'dsh-device-bridge'
     const API = '/dsh-device-bridge/v1'
+    const BASE = '/dsh-device-bridge'
     const POLL_MS = 5000
+    let pluginCtx = null
 
     const zh = (navigator.language || '').toLowerCase().startsWith('zh')
     const t = (cn, en) => (zh ? cn : en)
@@ -108,6 +110,7 @@ window.__ModuleLoader__.load({
 
     function Page() {
       const [state, setState] = React.useState({ loading: true, devices: [], error: null })
+      const [probe, setProbe] = React.useState(null)
 
       const load = React.useCallback(async () => {
         try {
@@ -128,6 +131,24 @@ window.__ModuleLoader__.load({
         return () => { alive = false; clearInterval(timer) }
       }, [load])
 
+      const runProbe = React.useCallback(async () => {
+        if (!pluginCtx) return
+        setProbe(t('正在创建镜像会话…', 'Creating a mirrored session…'))
+        try {
+          const response = await fetch(`${BASE}/probe/mirror`, { method: 'POST' })
+          const created = await response.json()
+          if (!response.ok) throw new Error(created?.error?.message || `HTTP ${response.status}`)
+          pluginCtx.layout.selectPanel(null)
+          pluginCtx.uiWorkspace.openSession(created.sessionId)
+          setTimeout(() => {
+            void fetch(`${BASE}/probe/mirror/${encodeURIComponent(created.sessionId)}/stream`, { method: 'POST' })
+          }, 900)
+          setProbe(t('已创建镜像会话，正在推送流式帧…', 'Mirror created; streaming frames…'))
+        } catch (error) {
+          setProbe(t('实验失败：', 'Probe failed: ') + String(error?.message ?? error))
+        }
+      }, [])
+
       const remove = React.useCallback(async (device) => {
         try {
           await fetch(`${API}/devices/${encodeURIComponent(device.id)}/revoke`, { method: 'POST' })
@@ -145,8 +166,12 @@ window.__ModuleLoader__.load({
             'Attach to a DSH running on another device. The session runs there; the surface is here.',
           )),
         ),
-        h('button', { className: 'ddb-btn', onClick: () => void load() }, t('刷新', 'Refresh')),
+        h('div', { className: 'ddb-actions' },
+          h('button', { className: 'ddb-btn', onClick: () => void runProbe() }, t('M0 实验：镜像会话', 'M0 probe: mirror session')),
+          h('button', { className: 'ddb-btn', onClick: () => void load() }, t('刷新', 'Refresh')),
+        ),
       ))
+      if (probe) children.push(h('div', { className: 'ddb-alert', key: 'probe' }, probe))
       if (state.error) children.push(h('div', { className: 'ddb-alert', key: 'err' }, t('读取设备失败：', 'Failed to load devices: ') + state.error))
       if (!state.loading && state.devices.length === 0) {
         children.push(h(Empty, { key: 'empty' }))
@@ -164,8 +189,9 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots'],
+      inject: ['slots', 'layout', 'sessions', 'uiWorkspace'],
       apply(ctx) {
+        pluginCtx = ctx
         ctx.effect(() => {
           const style = document.createElement('style')
           style.textContent = styles
