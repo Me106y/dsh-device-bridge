@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { promisify } from 'node:util'
 import { PATHS, PROBE_TIMEOUT_MS, PLUGIN_VERSION, PROTOCOL_VERSION } from '../protocol.js'
 
@@ -19,23 +21,31 @@ export function tailscaleCandidates() {
   return [...BINARIES]
 }
 
+/** Absolute candidates that exist right now; used for the installed check. */
+export function tailscaleInstalled() {
+  return BINARIES.some((candidate) => candidate.includes('/') && existsSync(candidate))
+}
+
 async function runStatus() {
-  let lastError = null
+  const attempts = []
   for (const bin of BINARIES) {
     try {
       const { stdout } = await execFileAsync(bin, ['status', '--json'], {
         timeout: 4_000,
         maxBuffer: 8 * 1024 * 1024,
+        cwd: homedir(),
       })
       return { bin, status: JSON.parse(stdout) }
     } catch (error) {
-      lastError = error
+      const code = error?.code ?? 'unknown'
+      const detail = String(error?.stderr ?? error?.message ?? '').trim().slice(0, 120)
+      attempts.push(`${bin} -> ${code}${detail ? ` (${detail})` : ''}`)
     }
   }
-  const reason = lastError && lastError.code === 'ENOENT'
-    ? 'tailscale-not-installed'
-    : 'tailscale-unavailable'
-  throw new Error(reason)
+  const reason = tailscaleInstalled() ? 'tailscale-unavailable' : 'tailscale-not-installed'
+  const error = new Error(reason)
+  error.attempts = attempts
+  throw error
 }
 
 function selfInfo(status) {

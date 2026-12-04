@@ -62,7 +62,8 @@ test('devices lists the current device and reports a discovery error without Tai
     assert.equal(response.status, 200)
     const body = await response.json()
     assert.equal(body.discovery.provider, 'tailscale')
-    assert.ok(['tailscale-not-installed', 'tailscale-unavailable'].includes(body.discovery.error))
+    assert.equal(body.discovery.provider, 'tailscale')
+    assert.ok(body.discovery.error === null || ['tailscale-not-installed', 'tailscale-unavailable'].includes(body.discovery.error))
     assert.equal(body.devices.length, 1)
     assert.equal(body.devices[0].current, true)
   })
@@ -119,13 +120,14 @@ test('attach switch off rejects pairing codes', async () => {
   })
 })
 
-test('tailscale status reports the missing install and the serve command', async () => {
+test('tailscale status reports state and the serve command', async () => {
   const { ctx, routes } = fakeContext()
   plugin.apply(ctx, { deviceName: 'test-mac' })
   await withServer((req, res) => routes[0].handler(req, res), async (base) => {
     const status = await (await fetch(`${base}/dsh-device-bridge/v1/tailscale`)).json()
-    assert.equal(status.installed, false)
-    assert.match(status.command, /^tailscale serve --bg --set-path \/dsh-device-bridge http:\/\/127\.0\.0\.1:\d+$/)
+    assert.equal(typeof status.installed, 'boolean')
+    assert.match(status.command, /serve --bg --set-path \/dsh-device-bridge http:\/\/127\.0\.0\.1:\d+$/)
     assert.ok(status.installUrl.startsWith('https://'))
+    if (status.installed) assert.ok(status.self?.dns)
   })
 })

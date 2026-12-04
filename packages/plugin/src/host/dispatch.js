@@ -1,0 +1,454 @@
+import { createHash, randomBytes } from 'node:crypto'
+import { hostname } from 'node:os'
+import {
+  API_PREFIX,
+  PAIRING_TTL_MS,
+  PATHS,
+  PLUGIN_VERSION,
+  PROTOCOL_VERSION,
+  ROUTE_PREFIX,
+} from '../protocol.js'
+import { existsSync } from 'node:fs'
+import { discoverDevices, tailscaleCandidates, tailscaleInfo, tailscaleInstalled } from './discovery.js'
+import { isLoopback, readJson, requestPath, sendError, sendJson } from './http.js'
+import { getInstallJob, installSupported, startInstall } from './tailscale-install.js'
+
+/**
+ * The probe module is imported with a cache-busting suffix so its code can be
+ * iterated without restarting the app; its stub registry lives on globalThis.
+ */
+async function loadMirror() {
+  const url = new URL('./mirror.js', import.meta.url)
+  url.searchParams.set('t', String(Date.now()))
+  return import(url.href)
+}
+import { loadState, statePath, updateState } from './state.js'
+
+export const name = 'dsh-device-bridge'
+
+const CAPABILITIES = Object.freeze(['handshake', 'devices'])
+
+function accountHash(login) {
+  if (!login) return null
+  return createHash('sha256').update(String(login)).digest('hex').slice(0, 16)
+}
+
+function deviceName(config) {
+  return (config?.deviceName && String(config.deviceName).trim()) || hostname()
+}
+
+async function handshake(config) {
+  const state = loadState()
+  let account = null
+  let accountHashValue = null
+  try {
+    const info = await tailscaleInfo()
+    account = info.self.login
+    accountHashValue = accountHash(info.self.login)
+  } catch {
+    // Tailscale is optional for a local handshake; the caller sees nulls.
+  }
+  return {
+    protocol: PROTOCOL_VERSION,
+    pluginVersion: PLUGIN_VERSION,
+    deviceId: state.deviceId,
+    name: deviceName(config),
+    account,
+    accountHash: accountHashValue,
+    attachEnabled: state.attach?.enabled !== false,
+    capabilities: CAPABILITIES,
+  }
+}
+
+function mergeDevices(state, discovered, config) {
+  const byId = new Map()
+  for (const device of Object.values(state.devices ?? {})) {
+    byId.set(device.id, {
+      id: device.id,
+      name: device.name,
+      account: device.account ?? null,
+      dns: device.dns ?? null,
+      pluginVersion: device.pluginVersion ?? null,
+      lastSeen: device.lastSeen ?? null,
+      paired: true,
+      online: false,
+    })
+  }
+  const now = Date.now()
+  for (const device of discovered) {
+    byId.set(device.id, { ...byId.get(device.id), ...device, online: true, lastSeen: now })
+  }
+  if (discovered.length > 0) {
+    updateState((next) => {
+      next.devices = next.devices ?? {}
+      for (const device of discovered) {
+        next.devices[device.id] = {
+          id: device.id,
+          name: device.name,
+          account: device.account,
+          dns: device.dns,
+          pluginVersion: device.pluginVersion,
+          lastSeen: now,
+        }
+      }
+      return next
+    })
+  }
+  byId.set(state.deviceId, {
+    ...byId.get(state.deviceId),
+    id: state.deviceId,
+    name: deviceName(config),
+    current: true,
+    online: true,
+  })
+  return [...byId.values()]
+    .sort((a, b) => Number(b.current) - Number(a.current) || (b.lastSeen ?? 0) - (a.lastSeen ?? 0))
+}
+
+function unauthorized(res) {
+  sendError(res, 401, 'unauthorized', 'This route is local-only.')
+}
+
+export async function dispatch(req, res, config, ctx) {
+  const { pathname } = requestPath(req)
+  const method = req.method ?? 'GET'
+  const state = loadState()
+  const local = isLoopback(req)
+
+  try {
+    if (method === 'GET' && pathname === PATHS.handshake) {
+      sendJson(res, 200, await handshake(config))
+      return
+    }
+
+    if (method === 'GET' && pathname === PATHS.devices) {
+      if (!local) return void unauthorized(res)
+      let discovered = []
+      let discoveryError = null
+      try {
+        discovered = await discoverDevices()
+      } catch (error) {
+        discoveryError = String(error?.message ?? error)
+      }
+      sendJson(res, 200, {
+        devices: mergeDevices(state, discovered, config),
+        discovery: { provider: 'tailscale', error: discoveryError },
+      })
+      return
+    }
+
+    const revokeMatch = /^\/dsh-device-bridge\/v1\/devices\/([^/]+)\/revoke$/.exec(pathname)
+    if (method === 'POST' && revokeMatch) {
+      if (!local) return void unauthorized(res)
+      updateState((next) => {
+        if (next.devices) delete next.devices[decodeURIComponent(revokeMatch[1])]
+        return next
+      })
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
+    // Local view of this device: identity, attach switch, paired peers.
+    // Tailscale status and the one command the operator must run.
+    if (method === 'GET' && pathname === `${API_PREFIX}/tailscale`) {
+      if (!local) return void unauthorized(res)
+      const port = req.socket?.localPort ?? 3080
+      const command = `tailscale serve --bg --set-path /dsh-device-bridge http://127.0.0.1:${port}`
+      try {
+        const info = await tailscaleInfo({ force: true })
+        const origin = info.self.dns ? `https://${info.self.dns}` : null
+        let reachable = false
+        if (origin) {
+          try {
+            const response = await fetch(`${origin}${PATHS.handshake}`, {
+              headers: { accept: 'application/json' },
+              signal: AbortSignal.timeout(3_000),
+            })
+            reachable = response.ok
+          } catch { reachable = false }
+        }
+        sendJson(res, 200, {
+          installed: true,
+          running: true,
+          self: { dns: info.self.dns, login: info.self.login, hostname: info.self.hostname },
+          origin,
+          peers: info.sameUser.length,
+          reachable,
+          installable: installSupported(),
+          command,
+          installUrl: 'https://tailscale.com/download',
+        })
+      } catch (error) {
+        sendJson(res, 200, {
+          installed: tailscaleInstalled(),
+          running: false,
+          error: String(error?.message ?? error),
+          attempts: error?.attempts ?? [],
+          diagnostics: {
+            platform: process.platform,
+            pid: process.pid,
+            cwd: process.cwd(),
+            candidates: tailscaleCandidates().map((candidate) => ({
+              candidate,
+              exists: candidate.includes('/') ? existsSync(candidate) : null,
+            })),
+          },
+          installable: installSupported(),
+          command,
+          installUrl: 'https://tailscale.com/download',
+        })
+      }
+      return
+    }
+
+    if (method === 'POST' && pathname === `${API_PREFIX}/tailscale/serve`) {
+      if (!local) return void unauthorized(res)
+      const port = req.socket?.localPort ?? 3080
+      const { execFile } = await import('node:child_process')
+      const { promisify } = await import('node:util')
+      const { existsSync } = await import('node:fs')
+      const binary = tailscaleCandidates().find((candidate) => candidate.includes('/') && existsSync(candidate))
+        ?? tailscaleCandidates().at(-1)
+      try {
+        const result = await promisify(execFile)(binary, [
+          'serve', '--bg', '--set-path', '/dsh-device-bridge', `http://127.0.0.1:${port}`,
+        ], { timeout: 30_000, maxBuffer: 1024 * 1024, cwd: process.env.HOME })
+        sendJson(res, 200, { ok: true, command: `${binary} serve --bg --set-path /dsh-device-bridge http://127.0.0.1:${port}`, stdout: result.stdout, stderr: result.stderr })
+      } catch (error) {
+        sendJson(res, 200, {
+          ok: false,
+          code: error?.code ?? null,
+          stderr: String(error?.stderr ?? error?.message ?? error),
+          command: `${binary} serve --bg --set-path /dsh-device-bridge http://127.0.0.1:${port}`,
+        })
+      }
+      return
+    }
+
+    if (method === 'POST' && pathname === `${API_PREFIX}/tailscale/install`) {
+      if (!local) return void unauthorized(res)
+      if (!installSupported()) {
+        sendError(res, 400, 'bad-request', 'Automatic install is macOS-only; run the printed command on this host.')
+        return
+      }
+      const jobId = startInstall()
+      sendJson(res, 202, { jobId })
+      return
+    }
+
+    const installJobMatch = new RegExp(`^${API_PREFIX}/tailscale/install/([^/]+)$`).exec(pathname)
+    if (method === 'GET' && installJobMatch) {
+      if (!local) return void unauthorized(res)
+      const job = getInstallJob(decodeURIComponent(installJobMatch[1]))
+      if (!job) { sendError(res, 404, 'not-found', 'Unknown install job.'); return }
+      sendJson(res, 200, job)
+      return
+    }
+
+    if (method === 'GET' && pathname === `${API_PREFIX}/self`) {
+      if (!local) return void unauthorized(res)
+      const origin = `${req.socket?.encrypted ? 'https' : 'http'}://${req.headers.host ?? '127.0.0.1'}`
+      sendJson(res, 200, {
+        deviceId: state.deviceId,
+        name: deviceName(config),
+        origin,
+        attachEnabled: state.attach?.enabled !== false,
+        paired: Object.values(state.devices ?? {}).map((device) => ({
+          id: device.id, name: device.name, dns: device.dns ?? null,
+          pairedAt: device.pairedAt ?? null, lastSeen: device.lastSeen ?? null,
+        })),
+        pairing: state.pairing && state.pairing.expiresAt > Date.now()
+          ? { expiresAt: state.pairing.expiresAt }
+          : null,
+      })
+      return
+    }
+
+    if (method === 'POST' && pathname === `${API_PREFIX}/attach`) {
+      if (!local) return void unauthorized(res)
+      const body = await readJson(req)
+      updateState((next) => {
+        next.attach = { enabled: body.enabled !== false }
+        return next
+      })
+      sendJson(res, 200, { attachEnabled: body.enabled !== false })
+      return
+    }
+
+    // Mint a pairing code on the device that is being attached to.
+    if (method === 'POST' && pathname === `${API_PREFIX}/pair/code`) {
+      if (!local) return void unauthorized(res)
+      if (state.attach?.enabled === false) {
+        sendError(res, 403, 'forbidden', 'Attach is disabled on this device.')
+        return
+      }
+      const code = String(Math.floor(100000 + Math.random() * 900000))
+      const expiresAt = Date.now() + PAIRING_TTL_MS
+      updateState((next) => {
+        next.pairing = { code, expiresAt }
+        return next
+      })
+      sendJson(res, 200, { code, expiresAt })
+      return
+    }
+
+    // A dials the other device: forward the pairing request and keep the token.
+    if (method === 'POST' && pathname === `${API_PREFIX}/pair`) {
+      if (!local) return void unauthorized(res)
+      const body = await readJson(req)
+      if (!body.address || !body.code) {
+        sendError(res, 400, 'bad-request', 'address and code are required.')
+        return
+      }
+      let target
+      try {
+        target = new URL(`${String(body.address).replace(/\/+$/, '')}${PATHS.pairRequest}`)
+        if (target.protocol !== 'https:' && target.protocol !== 'http:') throw new Error('bad protocol')
+      } catch {
+        sendError(res, 400, 'bad-request', 'address must be an http(s) origin.')
+        return
+      }
+      let response
+      try {
+        response = await fetch(target, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            code: String(body.code),
+            deviceId: state.deviceId,
+            name: deviceName(config),
+            publicKey: state.publicKey,
+          }),
+          signal: AbortSignal.timeout(6_000),
+        })
+      } catch (error) {
+        sendError(res, 502, 'offline', `cannot reach ${target.origin}: ${String(error?.message ?? error)}`)
+        return
+      }
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        sendError(res, response.status, payload?.error?.code ?? 'bad-request',
+          payload?.error?.message ?? `HTTP ${response.status}`)
+        return
+      }
+      updateState((next) => {
+        next.devices = next.devices ?? {}
+        next.devices[payload.device.id] = {
+          id: payload.device.id,
+          name: payload.device.name,
+          dns: target.origin,
+          token: payload.token,
+          account: null,
+          pairedAt: Date.now(),
+          lastSeen: Date.now(),
+        }
+        return next
+      })
+      sendJson(res, 200, { device: payload.device })
+      return
+    }
+
+    if (method === 'POST' && pathname === PATHS.pairRequest) {
+      const body = await readJson(req)
+      const current = loadState().pairing
+      if (!current || current.code !== body.code || current.expiresAt < Date.now()) {
+        sendError(res, 403, 'bad-request', 'Pairing code is invalid or expired.')
+        return
+      }
+      if (!body.deviceId || !body.publicKey) {
+        sendError(res, 400, 'bad-request', 'deviceId and publicKey are required.')
+        return
+      }
+      const token = randomBytes(32).toString('base64url')
+      updateState((next) => {
+        next.pairing = null
+        next.devices = next.devices ?? {}
+        next.devices[body.deviceId] = {
+          id: body.deviceId,
+          name: body.name || body.deviceId,
+          publicKey: body.publicKey,
+          token,
+          pairedAt: Date.now(),
+          lastSeen: Date.now(),
+        }
+        return next
+      })
+      sendJson(res, 200, {
+        ok: true,
+        device: { id: state.deviceId, name: deviceName(config) },
+        token,
+      })
+      return
+    }
+
+    // Server-side probe: create a stub and stream without the browser, so a
+    // failure is attributable to the host half alone.
+    if (method === 'POST' && pathname === `${ROUTE_PREFIX}/probe/selftest`) {
+      if (!local) return void unauthorized(res)
+      const trace = []
+      try {
+        const mirror = await loadMirror()
+        const created = await mirror.createStubSession(ctx, {})
+        trace.push(['create', created.sessionId])
+        const streamed = await mirror.streamDemo(ctx, created.sessionId)
+        trace.push(['stream', streamed.frames])
+      } catch (error) {
+        trace.push(['error', String(error && error.stack ? error.stack : error)])
+      }
+      sendJson(res, 200, { trace })
+      return
+    }
+
+    // M0 experiments (local only): mirror a session and publish a live stream.
+    if (method === 'POST' && pathname === `${ROUTE_PREFIX}/probe/mirror`) {
+      if (!local) return void unauthorized(res)
+      const body = await readJson(req)
+      const mirror = await loadMirror()
+      const created = await mirror.createStubSession(ctx, body)
+      sendJson(res, 200, created)
+      return
+    }
+
+    const streamMatch = new RegExp(`^${ROUTE_PREFIX}/probe/mirror/([^/]+)/stream$`).exec(pathname)
+    if (method === 'POST' && streamMatch) {
+      if (!local) return void unauthorized(res)
+      const mirror = await loadMirror()
+      const result = await mirror.streamDemo(ctx, decodeURIComponent(streamMatch[1]))
+      sendJson(res, 200, result)
+      return
+    }
+
+    const disposeMatch = new RegExp(`^${ROUTE_PREFIX}/probe/mirror/([^/]+)$`).exec(pathname)
+    if (method === 'DELETE' && disposeMatch) {
+      if (!local) return void unauthorized(res)
+      const mirror = await loadMirror()
+      mirror.disposeStub(decodeURIComponent(disposeMatch[1]))
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
+    if (method === 'GET' && pathname === PATHS.probe) {
+      if (!local) return void unauthorized(res)
+      let tailscale = null
+      try {
+        const info = await tailscaleInfo({ force: true })
+        tailscale = { bin: info.bin, self: info.self, peers: info.sameUser.length }
+      } catch (error) {
+        tailscale = { error: String(error?.message ?? error) }
+      }
+      sendJson(res, 200, {
+        protocol: PROTOCOL_VERSION,
+        pluginVersion: PLUGIN_VERSION,
+        deviceId: state.deviceId,
+        statePath: statePath(),
+        tailscale,
+      })
+      return
+    }
+
+    sendError(res, 404, 'not-found', `No route for ${method} ${pathname}`)
+  } catch (error) {
+    sendError(res, 500, 'bad-request', String(error?.message ?? error))
+  }
+}
+
