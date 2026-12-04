@@ -115,7 +115,7 @@ window.__ModuleLoader__.load({
     }
 
     function Page() {
-      const [state, setState] = React.useState({ loading: true, devices: [], self: null, discovery: null, error: null })
+      const [state, setState] = React.useState({ loading: true, devices: [], self: null, tailscale: null, discovery: null, error: null })
       const [code, setCode] = React.useState(null)
       const [address, setAddress] = React.useState('')
       const [pairCode, setPairCode] = React.useState('')
@@ -124,18 +124,21 @@ window.__ModuleLoader__.load({
 
       const load = React.useCallback(async () => {
         try {
-          const [devicesResponse, selfResponse] = await Promise.all([
+          const [devicesResponse, selfResponse, tailscaleResponse] = await Promise.all([
             fetch(`${API}/devices`, { headers: { accept: 'application/json' } }),
             fetch(`${API}/self`, { headers: { accept: 'application/json' } }),
+            fetch(`${API}/tailscale`, { headers: { accept: 'application/json' } }),
           ])
           if (!devicesResponse.ok) throw new Error(`HTTP ${devicesResponse.status}`)
           const devicesBody = await devicesResponse.json()
           const selfBody = selfResponse.ok ? await selfResponse.json() : null
+          const tailscaleBody = tailscaleResponse.ok ? await tailscaleResponse.json() : null
           setState({
             loading: false,
             devices: Array.isArray(devicesBody.devices) ? devicesBody.devices : [],
             discovery: devicesBody.discovery ?? null,
             self: selfBody,
+            tailscale: tailscaleBody,
             error: null,
           })
         } catch (error) {
@@ -271,6 +274,32 @@ window.__ModuleLoader__.load({
               ? h('div', { className: 'ddb-meta' },
                   h('span', null, t('已配对设备：', 'Paired peers: ')),
                   h('span', null, self.paired.map((peer) => peer.name || peer.id.slice(0, 8)).join('、')))
+              : null,
+          ),
+        ))
+      }
+
+      if (state.tailscale) {
+        const ts = state.tailscale
+        children.push(h('div', { className: 'ddb-section', key: 'tailscale' },
+          h('h2', { className: 'ddb-h2' }, 'Tailscale'),
+          h('div', { className: 'ddb-card' },
+            h('div', { className: 'ddb-row' },
+              h(Dot, { online: Boolean(ts.installed && ts.running && ts.reachable) }),
+              h('span', { className: 'ddb-name' }, ts.installed ? (ts.reachable ? t('已就绪', 'Ready') : t('已安装，尚未暴露', 'Installed, not exposed')) : t('未安装', 'Not installed')),
+              ts.self?.login ? h(Badge, null, ts.self.login) : null,
+            ),
+            h('div', { className: 'ddb-meta' },
+              ts.origin ? h('span', null, ts.origin) : null,
+              h('span', null, ts.installed ? t('同 tailnet 设备 ', 'Tailnet peers ') + ts.peers : ts.error),
+            ),
+            ts.installed && !ts.reachable
+              ? h('div', { className: 'ddb-form' },
+                  h('code', { className: 'ddb-code', style: { fontSize: 12, letterSpacing: 0 } }, ts.command),
+                )
+              : null,
+            !ts.installed
+              ? h('div', { className: 'ddb-meta' }, t('先安装 Tailscale，回来点「刷新」重新检测。', 'Install Tailscale, then press Refresh to re-check.'))
               : null,
           ),
         ))

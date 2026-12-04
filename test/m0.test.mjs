@@ -118,3 +118,14 @@ test('attach switch off rejects pairing codes', async () => {
     })
   })
 })
+
+test('tailscale status reports the missing install and the serve command', async () => {
+  const { ctx, routes } = fakeContext()
+  plugin.apply(ctx, { deviceName: 'test-mac' })
+  await withServer((req, res) => routes[0].handler(req, res), async (base) => {
+    const status = await (await fetch(`${base}/dsh-device-bridge/v1/tailscale`)).json()
+    assert.equal(status.installed, false)
+    assert.match(status.command, /^tailscale serve --bg --set-path \/dsh-device-bridge http:\/\/127\.0\.0\.1:\d+$/)
+    assert.ok(status.installUrl.startsWith('https://'))
+  })
+})

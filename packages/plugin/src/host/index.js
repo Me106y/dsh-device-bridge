@@ -147,6 +147,46 @@ async function dispatch(req, res, config, ctx) {
     }
 
     // Local view of this device: identity, attach switch, paired peers.
+    // Tailscale status and the one command the operator must run.
+    if (method === 'GET' && pathname === `${API_PREFIX}/tailscale`) {
+      if (!local) return void unauthorized(res)
+      const port = req.socket?.localPort ?? 3080
+      const command = `tailscale serve --bg --set-path /dsh-device-bridge http://127.0.0.1:${port}`
+      try {
+        const info = await tailscaleInfo({ force: true })
+        const origin = info.self.dns ? `https://${info.self.dns}` : null
+        let reachable = false
+        if (origin) {
+          try {
+            const response = await fetch(`${origin}${PATHS.handshake}`, {
+              headers: { accept: 'application/json' },
+              signal: AbortSignal.timeout(3_000),
+            })
+            reachable = response.ok
+          } catch { reachable = false }
+        }
+        sendJson(res, 200, {
+          installed: true,
+          running: true,
+          self: { dns: info.self.dns, login: info.self.login, hostname: info.self.hostname },
+          origin,
+          peers: info.sameUser.length,
+          reachable,
+          command,
+          installUrl: 'https://tailscale.com/download',
+        })
+      } catch (error) {
+        sendJson(res, 200, {
+          installed: false,
+          running: false,
+          error: String(error?.message ?? error),
+          command,
+          installUrl: 'https://tailscale.com/download',
+        })
+      }
+      return
+    }
+
     if (method === 'GET' && pathname === `${API_PREFIX}/self`) {
       if (!local) return void unauthorized(res)
       const origin = `${req.socket?.encrypted ? 'https' : 'http'}://${req.headers.host ?? '127.0.0.1'}`
