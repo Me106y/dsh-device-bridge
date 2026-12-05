@@ -697,9 +697,21 @@ export async function createMirror(ctx, deviceId, remoteSessionId, options = {})
   const mirrorUrl = new URL('./mirror.js', import.meta.url)
   mirrorUrl.searchParams.set('t', String(Date.now()))
   const mirror = await import(mirrorUrl.href)
-  const created = await mirror.createStubSession(ctx, {
-    cwd: placeholderCwd(deviceId, remoteSessionId),
-  })
+  // One placeholder workspace per remote directory, so the native composer has
+  // a registered workspace and mirrored sessions from the same directory share it.
+  const placeholder = placeholderCwd(deviceId, history.header?.cwd ?? remoteSessionId)
+  const created = await mirror.createStubSession(ctx, { cwd: placeholder })
+  const workspaceName = basename(history.header?.cwd ?? '') || remoteSessionId.slice(0, 8)
+  let workspaceId = null
+  try {
+    const registry = ctx.get?.('workspaceRegistry')
+    if (registry?.create) {
+      const workspace = await registry.create(placeholder, `${device.name || device.id} · ${workspaceName}`)
+      workspaceId = workspace?.id ?? null
+    }
+  } catch {
+    // A stale or duplicate record is harmless; the session still owns its cwd.
+  }
   const entries = Array.isArray(history.entries)
     ? history.entries
     : (history.inputs ?? []).map((input, index) => ({ seq: index, input }))
@@ -732,7 +744,6 @@ export async function createMirror(ctx, deviceId, remoteSessionId, options = {})
   })
   startStream(ctx, created.sessionId, target, lastSeq, mapping)
 
-  const workspaceName = basename(history.header?.cwd ?? '') || remoteSessionId.slice(0, 8)
   const title = `${device.name || device.id} · ${workspaceName}`
   try {
     const session = mirror.stubSession(created.sessionId)
@@ -744,6 +755,7 @@ export async function createMirror(ctx, deviceId, remoteSessionId, options = {})
     sessionId: created.sessionId,
     device: { id: device.id, name: device.name },
     remoteSessionId,
+    workspaceId,
     events: rewritten.length,
     title,
   }

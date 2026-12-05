@@ -288,6 +288,9 @@ window.__ModuleLoader__.load({
           if (!response.ok) throw new Error(body?.error?.message || `HTTP ${response.status}`)
           if (pluginCtx) {
             pluginCtx.layout.selectPanel(null)
+            if (body.workspaceId && pluginCtx.uiWorkspace?.connectWorkspace) {
+              pluginCtx.uiWorkspace.connectWorkspace(body.workspaceId)
+            }
             pluginCtx.uiWorkspace.openSession(body.sessionId)
           }
           setNote(null)
