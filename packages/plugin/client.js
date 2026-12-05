@@ -1,9 +1,10 @@
 /**
  * Browser half of dsh-device-bridge.
  *
- * The Devices page has two halves: this device (attach switch, pairing code,
- * paired peers) and other devices (discovered or manually paired cards).
- * The M0 probe button mirrors a local stub session to validate R1/R4.
+ * The Devices page has two columns: the controllable devices on the left and
+ * this device's identity / tailnet state / live links on the right. The visual
+ * language is monochrome (Tailscale-like): white surfaces, near-black text,
+ * rounded cards with a soft shadow.
  *
  * This file cannot import other files: the Client module table only exposes
  * platform modules through `require`. Keep the few shared constants in sync with
@@ -17,7 +18,6 @@ window.__ModuleLoader__.load({
 
     const PANEL_ID = 'dsh-device-bridge'
     const API = '/dsh-device-bridge/v1'
-    const BASE = '/dsh-device-bridge'
     const POLL_MS = 5000
     let pluginCtx = null
 
@@ -25,31 +25,58 @@ window.__ModuleLoader__.load({
     const t = (cn, en) => (zh ? cn : en)
 
     const styles = `
-      .ddb-page { display: flex; flex-direction: column; gap: 18px; padding: 24px 28px; height: 100%; overflow: auto; color: var(--dsw-alias-text-primary, inherit); }
-      .ddb-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-      .ddb-title { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.3; }
-      .ddb-sub { margin: 4px 0 0; font-size: 13px; opacity: .65; }
-      .ddb-section { display: flex; flex-direction: column; gap: 12px; }
-      .ddb-h2 { margin: 0; font-size: 14px; font-weight: 600; }
-      .ddb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
-      .ddb-card { border: 1px solid var(--dsw-alias-border-secondary, rgba(127,127,127,.24)); border-radius: 12px; padding: 14px 16px; background: var(--dsw-alias-bg-elevated, transparent); display: flex; flex-direction: column; gap: 10px; }
-      .ddb-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-      .ddb-name { font-size: 15px; font-weight: 600; }
-      .ddb-meta { font-size: 12px; opacity: .62; display: flex; gap: 10px; flex-wrap: wrap; }
-      .ddb-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-      .ddb-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-      .ddb-btn { font: inherit; font-size: 13px; line-height: 1.2; padding: 6px 12px; border-radius: 8px; cursor: pointer; border: 1px solid var(--dsw-alias-border-secondary, rgba(127,127,127,.28)); background: transparent; color: inherit; }
-      .ddb-btn:hover:not(:disabled) { background: var(--dsw-alias-bg-hover, rgba(127,127,127,.08)); }
-      .ddb-btn:disabled { opacity: .45; cursor: default; }
-      .ddb-btn.primary { background: var(--dsw-alias-accent-primary, #247bbf); border-color: transparent; color: #fff; }
-      .ddb-input { font: inherit; font-size: 13px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-secondary, rgba(127,127,127,.28)); background: transparent; color: inherit; min-width: 220px; }
-      .ddb-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-      .ddb-empty { border: 1px dashed var(--dsw-alias-border-secondary, rgba(127,127,127,.3)); border-radius: 12px; padding: 28px 20px; text-align: center; }
-      .ddb-empty h3 { margin: 0 0 6px; font-size: 15px; }
-      .ddb-empty p { margin: 0; font-size: 13px; opacity: .65; line-height: 1.6; }
-      .ddb-alert { border-radius: 10px; padding: 10px 14px; font-size: 13px; background: var(--dsw-alias-bg-warning, rgba(200,140,40,.14)); }
-      .ddb-badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: var(--dsw-alias-bg-secondary, rgba(127,127,127,.14)); opacity: .85; }
-      .ddb-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 18px; letter-spacing: 3px; padding: 4px 10px; border-radius: 8px; background: var(--dsw-alias-bg-secondary, rgba(127,127,127,.14)); }
+      .ddb-page { --ddb-ink:#0b0b0b; --ddb-mute:#6f6f6f; --ddb-faint:#a3a3a3; --ddb-line:#e8e8e8; --ddb-soft:#f6f6f6;
+        box-sizing:border-box; height:100%; overflow:auto; padding:28px 36px 56px; background:#fff; color:var(--ddb-ink);
+        font-feature-settings:"ss01","cv11"; }
+      .ddb-page * { box-sizing:border-box; }
+      .ddb-header { display:flex; align-items:flex-end; justify-content:space-between; gap:20px; padding-bottom:16px; border-bottom:1px solid var(--ddb-line); }
+      .ddb-title { margin:0; font-size:22px; line-height:1.2; font-weight:650; letter-spacing:-.02em; }
+      .ddb-sub { margin:6px 0 0; font-size:13px; line-height:1.5; color:var(--ddb-mute); }
+      .ddb-layout { display:grid; grid-template-columns:minmax(0,1fr) 380px; gap:28px; margin-top:24px; align-items:start; }
+      .ddb-col { display:flex; flex-direction:column; gap:26px; min-width:0; }
+      .ddb-side { position:sticky; top:0; }
+      .ddb-section { display:flex; flex-direction:column; gap:12px; }
+      .ddb-section-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+      .ddb-h2 { margin:0; font-size:11px; font-weight:600; letter-spacing:.1em; text-transform:uppercase; color:var(--ddb-faint); }
+      .ddb-card { background:#fff; border:1px solid var(--ddb-line); border-radius:16px; box-shadow:0 1px 2px rgba(0,0,0,.03), 0 10px 30px -12px rgba(0,0,0,.14); padding:18px; }
+      .ddb-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:14px; }
+      .ddb-device { display:flex; flex-direction:column; gap:14px; min-height:186px; }
+      .ddb-device-top { display:flex; align-items:center; gap:10px; }
+      .ddb-device-name { font-size:15px; font-weight:600; letter-spacing:-.01em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .ddb-device-meta { display:flex; flex-wrap:wrap; gap:6px 14px; font-size:12px; color:var(--ddb-mute); }
+      .ddb-device-actions { margin-top:auto; display:flex; flex-direction:column; gap:10px; }
+      .ddb-dot { width:7px; height:7px; border-radius:50%; flex:none; background:#0b0b0b; }
+      .ddb-dot.off { background:transparent; box-shadow:inset 0 0 0 1.5px var(--ddb-faint); }
+      .ddb-pill { font-size:11px; line-height:1; padding:5px 8px; border-radius:999px; background:var(--ddb-soft); color:#3d3d3d; border:1px solid transparent; white-space:nowrap; }
+      .ddb-btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; height:34px; padding:0 14px; border-radius:9px; border:1px solid var(--ddb-line); background:#fff; color:var(--ddb-ink); font:inherit; font-size:13px; font-weight:520; cursor:pointer; white-space:nowrap; transition:background .12s ease, border-color .12s ease; }
+      .ddb-btn:hover:not(:disabled) { background:var(--ddb-soft); }
+      .ddb-btn.primary { background:#0b0b0b; border-color:#0b0b0b; color:#fff; }
+      .ddb-btn.primary:hover:not(:disabled) { background:#262626; border-color:#262626; }
+      .ddb-btn.quiet { border-color:transparent; color:var(--ddb-mute); padding:0 8px; }
+      .ddb-btn.quiet:hover:not(:disabled) { color:var(--ddb-ink); background:var(--ddb-soft); }
+      .ddb-btn:disabled { opacity:.38; cursor:default; }
+      .ddb-input, .ddb-select { height:36px; padding:0 11px; border:1px solid var(--ddb-line); border-radius:9px; background:#fff; color:var(--ddb-ink); font:inherit; font-size:13px; min-width:0; width:100%; outline:none; }
+      .ddb-select { cursor:pointer; }
+      .ddb-input:focus, .ddb-select:focus { border-color:#0b0b0b; box-shadow:0 0 0 3px rgba(11,11,11,.08); }
+      .ddb-form { display:flex; gap:8px; align-items:center; }
+      .ddb-form .ddb-input { flex:1 1 auto; }
+      .ddb-form .ddb-code-input { flex:0 0 110px; }
+      .ddb-empty { border:1px dashed var(--ddb-line); border-radius:16px; padding:28px 20px; text-align:center; color:var(--ddb-mute); font-size:13px; line-height:1.6; }
+      .ddb-empty strong { display:block; color:var(--ddb-ink); font-size:14px; margin-bottom:4px; }
+      .ddb-alert { border:1px solid var(--ddb-line); border-radius:12px; padding:10px 12px; font-size:12px; color:#3d3d3d; background:var(--ddb-soft); }
+      .ddb-rows { display:flex; flex-direction:column; }
+      .ddb-row { display:flex; align-items:center; gap:10px; min-height:40px; padding:8px 0; border-top:1px solid var(--ddb-line); font-size:13px; }
+      .ddb-row:first-child { border-top:0; }
+      .ddb-row-label { color:var(--ddb-mute); font-size:12px; }
+      .ddb-row-value { margin-left:auto; color:var(--ddb-ink); font-size:12px; text-align:right; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .ddb-mono { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12px; }
+      .ddb-code { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:22px; letter-spacing:.28em; font-weight:600; padding:8px 12px 8px 16px; border-radius:10px; background:var(--ddb-soft); }
+      .ddb-command { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:11px; line-height:1.5; color:#3d3d3d; background:var(--ddb-soft); border-radius:10px; padding:10px 12px; overflow:auto; white-space:pre-wrap; word-break:break-all; }
+      .ddb-divider { height:1px; background:var(--ddb-line); margin:2px 0; }
+      .ddb-link { color:inherit; text-decoration:none; border-bottom:1px solid var(--ddb-line); }
+      .ddb-hint { font-size:12px; color:var(--ddb-mute); line-height:1.5; }
+      @media (max-width:1120px) { .ddb-layout { grid-template-columns:1fr; } .ddb-side { position:static; } }
+      @media (max-width:640px) { .ddb-page { padding:20px 18px 40px; } .ddb-form { flex-wrap:wrap; } .ddb-form .ddb-code-input { flex:1 1 100%; } }
     `
 
     function Icon() {
@@ -65,99 +92,182 @@ window.__ModuleLoader__.load({
     }
 
     function Dot({ online }) {
-      return h('span', {
-        className: 'ddb-dot',
-        style: { background: online ? '#2fa36b' : 'var(--dsw-alias-text-tertiary, #9aa0a6)' },
-      })
+      return h('span', { className: online ? 'ddb-dot' : 'ddb-dot off' })
     }
 
-    function Badge({ children }) {
-      return h('span', { className: 'ddb-badge' }, children)
+    function Pill({ children }) {
+      return h('span', { className: 'ddb-pill' }, children)
     }
 
     function SessionPicker({ device, onOpen }) {
-      const [state, setState] = React.useState({ loading: false, sessions: null, error: null })
+      const [state, setState] = React.useState({ loading: true, sessions: [], error: null })
       const [selected, setSelected] = React.useState('')
 
       const load = React.useCallback(async () => {
-        setState({ loading: true, sessions: null, error: null })
+        setState({ loading: true, sessions: [], error: null })
         try {
           const response = await fetch(`${API}/remote/devices/${encodeURIComponent(device.id)}/sessions`)
           const body = await response.json()
           if (!response.ok) throw new Error(body?.error?.message || `HTTP ${response.status}`)
           setState({ loading: false, sessions: body.sessions ?? [], error: null })
         } catch (error) {
-          setState({ loading: false, sessions: null, error: String(error?.message ?? error) })
+          setState({ loading: false, sessions: [], error: String(error?.message ?? error) })
         }
       }, [device.id])
 
       React.useEffect(() => { void load() }, [load])
 
-      if (state.loading) return h('span', { className: 'ddb-meta' }, t('读取会话…', 'Loading sessions…'))
+      if (state.loading) {
+        return h('div', { className: 'ddb-hint' }, t('正在读取会话…', 'Loading sessions…'))
+      }
       if (state.error) {
-        return h('div', { className: 'ddb-row' },
-          h('span', { className: 'ddb-meta' }, t('无法读取：', 'Unavailable: ') + state.error),
-          h('button', { className: 'ddb-btn', onClick: () => void load() }, t('重试', 'Retry')),
-        )
+        return h('div', { className: 'ddb-hint' }, t('无法读取会话：', 'Unavailable: ') + state.error)
       }
-      if (!state.sessions || state.sessions.length === 0) {
-        return h('span', { className: 'ddb-meta' }, t('对方没有可镜像的会话', 'No sessions to mirror'))
+      if (state.sessions.length === 0) {
+        return h('div', { className: 'ddb-hint' }, t('对方还没有可镜像的会话', 'No sessions to mirror yet'))
       }
-      return h('div', { className: 'ddb-form' },
+      return h('div', { className: 'ddb-device-actions' },
         h('select', {
-          className: 'ddb-input',
+          className: 'ddb-select',
           value: selected,
           onChange: (event) => setSelected(event.target.value),
         },
-          h('option', { value: '' }, t('选择会话…', 'Pick a session…')),
+          h('option', { value: '' }, t('选择会话…', 'Select a session…')),
           state.sessions.map((session) => h('option', { key: session.id, value: session.id },
-            `${(session.cwd || '').split('/').pop() || 'session'} · ${session.id.slice(0, 8)}${session.active ? ' ●' : ''}`)),
+            `${(session.cwd || '').split('/').filter(Boolean).pop() || 'session'} · ${session.id.slice(0, 8)}${session.active ? ' •' : ''}`)),
         ),
         h('button', {
           className: 'ddb-btn primary',
           disabled: !selected,
           onClick: () => onOpen(device, selected),
-        }, t('打开', 'Open')),
+        }, t('在本地打开', 'Open here')),
       )
     }
 
-    function Card({ device, onRemove, onOpen }) {
+    function DeviceCard({ device, onRemove, onOpen }) {
       const online = device.online === true
-      return h('div', { className: 'ddb-card' },
-        h('div', { className: 'ddb-row' },
+      return h('div', { className: 'ddb-card ddb-device' },
+        h('div', { className: 'ddb-device-top' },
           h(Dot, { online }),
-          h('span', { className: 'ddb-name' }, device.name || device.id),
-          device.current ? h(Badge, null, t('当前设备', 'This device')) : null,
-          device.paired ? h(Badge, null, t('已配对', 'Paired')) : null,
+          h('span', { className: 'ddb-device-name' }, device.name || device.id),
+          device.paired ? h(Pill, null, t('已配对', 'Paired')) : null,
         ),
-        h('div', { className: 'ddb-meta' },
+        h('div', { className: 'ddb-device-meta' },
           h('span', null, device.account || t('未知账号', 'Unknown account')),
           h('span', null, device.pluginVersion ? `v${device.pluginVersion}` : ''),
           h('span', null, online
             ? t('在线', 'Online')
-            : device.lastSeen
-              ? t('最后在线 ', 'Last seen ') + new Date(device.lastSeen).toLocaleString()
-              : t('从未连接', 'Never connected')),
+            : device.lastSeen ? t('最后在线 ', 'Last seen ') + new Date(device.lastSeen).toLocaleString() : t('从未连接', 'Never connected')),
         ),
-        h(SessionPicker, { device, onOpen }),
-        h('div', { className: 'ddb-actions' },
-          h('button', { className: 'ddb-btn', onClick: () => onRemove(device) }, t('删除', 'Remove')),
+        online
+          ? h(SessionPicker, { device, onOpen })
+          : h('div', { className: 'ddb-hint' }, t('设备离线，暂时无法读取会话', 'Offline; sessions are unavailable')),
+        h('div', { className: 'ddb-device-actions' },
+          h('button', { className: 'ddb-btn quiet', onClick: () => onRemove(device) }, t('移除设备', 'Remove device')),
         ),
       )
     }
 
-    function Empty() {
-      return h('div', { className: 'ddb-empty' },
-        h('h3', null, t('还没有接入设备', 'No devices yet')),
-        h('p', null, t(
-          '在同一 Tailscale 网络、登录同一 DeepSeek 账号的设备会自动出现在这里；也可以用「本机」的配对码手动添加。',
-          'Devices on the same Tailscale network and DeepSeek account appear here automatically; you can also pair manually with this device’s code.',
-        )),
+    function SelfCard({ self, busy, code, onToggle, onMint }) {
+      return h('div', { className: 'ddb-card' },
+        h('div', { className: 'ddb-device-top' },
+          h(Dot, { online: true }),
+          h('span', { className: 'ddb-device-name' }, self.name),
+          h(Pill, null, self.attachEnabled ? t('允许接入', 'Attach on') : t('已关闭', 'Off')),
+        ),
+        h('div', { className: 'ddb-rows' },
+          h('div', { className: 'ddb-row' },
+            h('span', { className: 'ddb-row-label' }, t('设备 ID', 'Device ID')),
+            h('span', { className: 'ddb-row-value ddb-mono' }, self.deviceId.slice(0, 8)),
+          ),
+          h('div', { className: 'ddb-row' },
+            h('span', { className: 'ddb-row-label' }, t('已配对', 'Paired')),
+            h('span', { className: 'ddb-row-value' }, String(self.paired.length)),
+          ),
+          self.origin ? h('div', { className: 'ddb-row' },
+            h('span', { className: 'ddb-row-label' }, t('本机地址', 'Origin')),
+            h('span', { className: 'ddb-row-value ddb-mono' }, self.origin),
+          ) : null,
+        ),
+        h('div', { className: 'ddb-divider' }),
+        h('div', { className: 'ddb-form', style: { marginTop: 12 } },
+          h('button', { className: 'ddb-btn', disabled: busy, onClick: onToggle },
+            self.attachEnabled ? t('关闭接入', 'Turn off') : t('允许接入', 'Turn on')),
+          h('button', { className: 'ddb-btn primary', disabled: busy || !self.attachEnabled, onClick: onMint },
+            t('生成配对码', 'Pairing code')),
+          code ? h('span', { className: 'ddb-code' }, code.code) : null,
+        ),
+        code ? h('div', { className: 'ddb-hint', style: { marginTop: 8 } }, t('60 秒内有效，只显示一次', 'Valid for 60s, shown once')) : null,
+      )
+    }
+
+    function TailscaleCard({ status, onInstall, onServe, install }) {
+      const ready = Boolean(status.installed && status.running && status.reachable)
+      const state = !status.installed ? t('未安装', 'Not installed')
+        : ready ? t('已就绪', 'Ready')
+          : t('已安装，尚未暴露', 'Installed, not exposed')
+      return h('div', { className: 'ddb-card' },
+        h('div', { className: 'ddb-device-top' },
+          h(Dot, { online: ready }),
+          h('span', { className: 'ddb-device-name' }, 'Tailscale'),
+          status.self?.login ? h(Pill, null, status.self.login) : null,
+        ),
+        h('div', { className: 'ddb-rows' },
+          h('div', { className: 'ddb-row' },
+            h('span', { className: 'ddb-row-label' }, t('状态', 'Status')),
+            h('span', { className: 'ddb-row-value' }, state),
+          ),
+          status.origin ? h('div', { className: 'ddb-row' },
+            h('span', { className: 'ddb-row-label' }, t('地址', 'Origin')),
+            h('span', { className: 'ddb-row-value ddb-mono' }, status.origin),
+          ) : null,
+          status.installed ? h('div', { className: 'ddb-row' },
+            h('span', { className: 'ddb-row-label' }, t('同网设备', 'Tailnet peers')),
+            h('span', { className: 'ddb-row-value' }, String(status.peers ?? 0)),
+          ) : null,
+        ),
+        !status.installed && status.installable
+          ? h('div', { style: { marginTop: 12 } },
+              h('button', { className: 'ddb-btn primary', disabled: install?.status === 'running', onClick: onInstall },
+                t('安装 Tailscale', 'Install Tailscale')),
+              h('div', { className: 'ddb-hint', style: { marginTop: 8 } },
+                t('会下载官方安装包并校验签名，随后 macOS 会要求输入一次管理员密码。', 'Downloads and verifies the official package; macOS asks for your admin password once.')),
+            )
+          : null,
+        status.installed && !status.reachable
+          ? h('div', { style: { marginTop: 12 } },
+              h('div', { className: 'ddb-command' }, status.command),
+              h('button', { className: 'ddb-btn primary', style: { marginTop: 8 }, onClick: onServe }, t('运行 serve', 'Run serve')),
+              h('div', { className: 'ddb-hint', style: { marginTop: 8 } },
+                t('serve 把桥接端点限制在 /dsh-device-bridge，其他路径不可达。', 'serve exposes only /dsh-device-bridge; other paths stay unreachable.')),
+            )
+          : null,
+        install
+          ? h('div', { className: 'ddb-hint', style: { marginTop: 10 } },
+              t('安装进度：', 'Install: ') + install.step + (install.error ? ` · ${install.error}` : ''))
+          : null,
+      )
+    }
+
+    function LinksCard({ mirrors }) {
+      const label = (status) => status === 'connected'
+        ? t('已连接', 'Connected')
+        : status === 'retrying' ? t('重连中', 'Retrying') : t('降级', 'Degraded')
+      return h('div', { className: 'ddb-card' },
+        mirrors.length === 0
+          ? h('div', { className: 'ddb-hint' }, t('还没有打开的远程会话', 'No remote sessions open'))
+          : h('div', { className: 'ddb-rows' },
+              mirrors.map((mirror) => h('div', { className: 'ddb-row', key: mirror.localSessionId },
+                h(Dot, { online: mirror.status === 'connected' }),
+                h('span', { className: 'ddb-mono' }, mirror.remoteSessionId.slice(0, 8)),
+                h('span', { className: 'ddb-row-value' }, label(mirror.status)),
+              )),
+            ),
       )
     }
 
     function Page() {
-      const [state, setState] = React.useState({ loading: true, devices: [], self: null, tailscale: null, mirrors: [], discovery: null, error: null })
+      const [state, setState] = React.useState({ loading: true, devices: [], self: null, tailscale: null, mirrors: [], error: null })
       const [code, setCode] = React.useState(null)
       const [address, setAddress] = React.useState('')
       const [pairCode, setPairCode] = React.useState('')
@@ -227,7 +337,7 @@ window.__ModuleLoader__.load({
       }, [])
 
       const addDevice = React.useCallback(async () => {
-        if (!address.trim() || !pairCode.trim()) return
+        if (!address.trim() || pairCode.trim().length !== 6) return
         setBusy(true)
         setNote(null)
         try {
@@ -240,7 +350,7 @@ window.__ModuleLoader__.load({
           if (!response.ok) throw new Error(body?.error?.message || `HTTP ${response.status}`)
           setAddress('')
           setPairCode('')
-          setNote(t('已接入：', 'Attached: ') + (body.device?.name || body.device?.id || ''))
+          setNote(t('已接入 ', 'Attached ') + (body.device?.name || body.device?.id || ''))
           await load()
         } catch (error) {
           setNote(t('接入失败：', 'Attach failed: ') + String(error?.message ?? error))
@@ -261,7 +371,7 @@ window.__ModuleLoader__.load({
             pluginCtx.layout.selectPanel(null)
             pluginCtx.uiWorkspace.openSession(body.sessionId)
           }
-          setNote(t('已打开镜像会话（只读）', 'Mirror opened (read-only)'))
+          setNote(null)
         } catch (error) {
           setNote(t('镜像失败：', 'Mirror failed: ') + String(error?.message ?? error))
         }
@@ -272,20 +382,6 @@ window.__ModuleLoader__.load({
           await fetch(`${API}/devices/${encodeURIComponent(device.id)}/revoke`, { method: 'POST' })
         } finally {
           await load()
-        }
-      }, [load])
-
-      const configureServe = React.useCallback(async () => {
-        setNote(null)
-        try {
-          const response = await fetch(`${API}/tailscale/serve`, { method: 'POST' })
-          const body = await response.json()
-          setNote(body.ok
-            ? t('serve 已配置，几秒后重新检测。', 'serve configured; re-checking shortly.')
-            : t('serve 失败（可能需要 sudo）：', 'serve failed (it may need sudo): ') + (body.stderr || body.code || ''))
-          setTimeout(() => void load(), 1500)
-        } catch (error) {
-          setNote(t('serve 失败：', 'serve failed: ') + String(error?.message ?? error))
         }
       }, [load])
 
@@ -311,175 +407,111 @@ window.__ModuleLoader__.load({
             const job = await response.json()
             if (!alive) return
             setInstall(job)
-            if (job.status !== 'running') {
-              void load()
-            }
+            if (job.status !== 'running') void load()
           } catch { /* keep polling */ }
         }, 1000)
         return () => { alive = false; clearInterval(timer) }
       }, [install, load])
 
-      const runProbe = React.useCallback(async () => {
-        if (!pluginCtx) return
-        setNote(t('正在创建镜像会话…', 'Creating a mirrored session…'))
+      const configureServe = React.useCallback(async () => {
+        setNote(null)
         try {
-          const response = await fetch(`${BASE}/probe/mirror`, { method: 'POST' })
-          const created = await response.json()
-          if (!response.ok) throw new Error(created?.error?.message || `HTTP ${response.status}`)
-          pluginCtx.layout.selectPanel(null)
-          pluginCtx.uiWorkspace.openSession(created.sessionId)
-          setTimeout(() => {
-            void fetch(`${BASE}/probe/mirror/${encodeURIComponent(created.sessionId)}/stream`, { method: 'POST' })
-          }, 900)
-          setNote(t('已创建镜像会话，正在推送流式帧…', 'Mirror created; streaming frames…'))
+          const response = await fetch(`${API}/tailscale/serve`, { method: 'POST' })
+          const body = await response.json()
+          setNote(body.ok
+            ? t('serve 已配置，正在重新检测…', 'serve configured; re-checking…')
+            : t('serve 失败：', 'serve failed: ') + (body.stderr || body.code || ''))
+          setTimeout(() => void load(), 1500)
         } catch (error) {
-          setNote(t('实验失败：', 'Probe failed: ') + String(error?.message ?? error))
+          setNote(t('serve 失败：', 'serve failed: ') + String(error?.message ?? error))
         }
-      }, [])
-
-      const children = []
-      children.push(h('div', { className: 'ddb-head', key: 'head' },
-        h('div', null,
-          h('h1', { className: 'ddb-title' }, t('设备', 'Devices')),
-          h('p', { className: 'ddb-sub' }, t(
-            '接入另一台设备上正在运行的 DSH。会话在对方执行，界面在这里。',
-            'Attach to a DSH running on another device. The session runs there; the surface is here.',
-          )),
-        ),
-        h('div', { className: 'ddb-actions' },
-          h('button', { className: 'ddb-btn', onClick: () => void runProbe() }, t('M0 实验：镜像会话', 'M0 probe: mirror session')),
-          h('button', { className: 'ddb-btn', onClick: () => void load() }, t('刷新', 'Refresh')),
-        ),
-      ))
-
-      if (state.error) children.push(h('div', { className: 'ddb-alert', key: 'err' }, t('读取设备失败：', 'Failed to load devices: ') + state.error))
-      if (note) children.push(h('div', { className: 'ddb-alert', key: 'note' }, note))
+      }, [load])
 
       const self = state.self
-      if (self) {
-        children.push(h('div', { className: 'ddb-section', key: 'self' },
-          h('h2', { className: 'ddb-h2' }, t('本机', 'This device')),
-          h('div', { className: 'ddb-card' },
-            h('div', { className: 'ddb-row' },
-              h(Dot, { online: true }),
-              h('span', { className: 'ddb-name' }, self.name),
-              h(Badge, null, self.attachEnabled ? t('允许接入', 'Attach on') : t('已关闭接入', 'Attach off')),
-            ),
-            h('div', { className: 'ddb-meta' },
-              h('span', null, self.deviceId.slice(0, 8)),
-              h('span', null, t('已配对 ', 'Paired ') + self.paired.length),
-              self.origin ? h('span', null, t('本机地址 ', 'Origin ') + self.origin) : null,
-            ),
-            h('div', { className: 'ddb-actions' },
-              h('button', { className: 'ddb-btn', disabled: busy, onClick: () => void toggleAttach() },
-                self.attachEnabled ? t('关闭接入', 'Turn attach off') : t('允许接入', 'Turn attach on')),
-              h('button', { className: 'ddb-btn primary', disabled: busy || !self.attachEnabled, onClick: () => void mintCode() },
-                t('生成配对码', 'Create pairing code')),
-              self.origin ? h('button', { className: 'ddb-btn', onClick: () => setAddress(self.origin) },
-                t('填入本机地址', 'Use this origin')) : null,
-              code ? h('span', { className: 'ddb-code' }, code.code) : null,
-              code ? h('span', { className: 'ddb-meta' }, t('60 秒内有效', 'Valid for 60s')) : null,
-            ),
-            self.paired.length > 0
-              ? h('div', { className: 'ddb-meta' },
-                  h('span', null, t('已配对设备：', 'Paired peers: ')),
-                  h('span', null, self.paired.map((peer) => peer.name || peer.id.slice(0, 8)).join('、')))
-              : null,
-          ),
-        ))
-      }
-
-      if (state.tailscale) {
-        const ts = state.tailscale
-        children.push(h('div', { className: 'ddb-section', key: 'tailscale' },
-          h('h2', { className: 'ddb-h2' }, 'Tailscale'),
-          h('div', { className: 'ddb-card' },
-            h('div', { className: 'ddb-row' },
-              h(Dot, { online: Boolean(ts.installed && ts.running && ts.reachable) }),
-              h('span', { className: 'ddb-name' }, ts.installed ? (ts.reachable ? t('已就绪', 'Ready') : t('已安装，尚未暴露', 'Installed, not exposed')) : t('未安装', 'Not installed')),
-              ts.self?.login ? h(Badge, null, ts.self.login) : null,
-            ),
-            h('div', { className: 'ddb-meta' },
-              ts.origin ? h('span', null, ts.origin) : null,
-              h('span', null, ts.installed ? t('同 tailnet 设备 ', 'Tailnet peers ') + ts.peers : ts.error),
-            ),
-            ts.installed && !ts.reachable
-              ? h('div', { className: 'ddb-form' },
-                  h('code', { className: 'ddb-code', style: { fontSize: 12, letterSpacing: 0 } }, ts.command),
-                  h('button', { className: 'ddb-btn primary', onClick: () => void configureServe() },
-                    t('运行 serve', 'Run serve')),
-                )
-              : null,
-            !ts.installed && ts.installable
-              ? h('div', { className: 'ddb-actions' },
-                  h('button', {
-                    className: 'ddb-btn primary',
-                    disabled: install && install.status === 'running',
-                    onClick: () => void installTailscale(),
-                  }, t('安装 Tailscale（需系统密码）', 'Install Tailscale (asks for your password)')),
-                )
-              : null,
-            install
-              ? h('div', { className: 'ddb-meta' },
-                  t('安装进度：', 'Install: ') + install.step + (install.error ? ' · ' + install.error : ''))
-              : null,
-            install && install.log && install.log.length > 0
-              ? h('div', { className: 'ddb-meta', style: { display: 'block', whiteSpace: 'pre-wrap' } },
-                  install.log.slice(-3).map((line) => line.replace(/^\S+ /, '')).join('\n'))
-              : null,
-            !ts.installed && !ts.installable
-              ? h('div', { className: 'ddb-meta' }, t('此平台不自动安装；请在终端执行上面打印的命令。', 'No automatic install on this platform; run the printed command in a terminal.'))
-              : null,
-          ),
-        ))
-      }
-
-      children.push(h('div', { className: 'ddb-section', key: 'add' },
-        h('h2', { className: 'ddb-h2' }, t('添加设备', 'Add a device')),
-        h('div', { className: 'ddb-form' },
-          h('input', {
-            className: 'ddb-input', value: address, placeholder: t('对方地址，如 https://peer.tailnet.ts.net', 'Peer origin, e.g. https://peer.tailnet.ts.net'),
-            onChange: (event) => setAddress(event.target.value),
-          }),
-          h('input', {
-            className: 'ddb-input', value: pairCode, placeholder: t('6 位配对码', '6-digit code'), maxLength: 6,
-            onChange: (event) => setPairCode(event.target.value.replace(/\D/g, '')),
-          }),
-          h('button', { className: 'ddb-btn primary', disabled: busy || !address.trim() || pairCode.length !== 6, onClick: () => void addDevice() },
-            t('接入', 'Attach')),
-        ),
-        state.discovery?.error
-          ? h('div', { className: 'ddb-meta' }, t(
-              '自动发现不可用：', 'Automatic discovery unavailable: ') + state.discovery.error + t(
-              '（M0 需要 Tailscale；可先用上面的地址手动添加）', ' (M0 needs Tailscale; add by origin above)'))
-          : null,
-      ))
-
       const others = state.devices.filter((device) => !device.current)
-      children.push(h('div', { className: 'ddb-section', key: 'others' },
-        h('h2', { className: 'ddb-h2' }, t('其他设备', 'Other devices')),
-        others.length === 0 ? h(Empty, null) : h('div', { className: 'ddb-grid' },
-          others.map((device) => h(Card, { key: device.id, device, onRemove: remove })),
-        ),
-      ))
-      if (state.mirrors.length > 0) {
-        const label = (status) => status === 'connected'
-          ? t('已连接', 'Connected')
-          : status === 'retrying' ? t('重连中', 'Retrying') : t('降级', 'Degraded')
-        children.push(h('div', { className: 'ddb-section', key: 'mirrors' },
-          h('h2', { className: 'ddb-h2' }, t('远程会话连接', 'Remote session links')),
-          h('div', { className: 'ddb-card' },
-            state.mirrors.map((mirror) => h('div', { className: 'ddb-row', key: mirror.localSessionId },
-              h(Dot, { online: mirror.status === 'connected' }),
-              h('span', null, (mirror.deviceName || mirror.deviceId || '').slice(0, 18)),
-              h('span', { className: 'ddb-meta' }, `${mirror.remoteSessionId.slice(0, 8)} · ${label(mirror.status)}`),
-              mirror.lastError ? h('span', { className: 'ddb-meta' }, '· ' + mirror.lastError) : null,
+
+      return h('div', { className: 'ddb-page' },
+        h('div', { className: 'ddb-header' },
+          h('div', null,
+            h('h1', { className: 'ddb-title' }, t('设备', 'Devices')),
+            h('p', { className: 'ddb-sub' }, t(
+              '接入另一台设备上正在运行的 DSH。会话在对方执行，界面在这里。',
+              'Attach to a DSH running on another device. The session runs there; the surface is here.',
             )),
           ),
-        ))
-      }
+          h('button', { className: 'ddb-btn quiet', onClick: () => void load() }, t('刷新', 'Refresh')),
+        ),
+        state.error ? h('div', { className: 'ddb-alert', style: { marginTop: 16 } }, t('读取失败：', 'Failed to load: ') + state.error) : null,
+        note ? h('div', { className: 'ddb-alert', style: { marginTop: 16 } }, note) : null,
 
-      return h('div', { className: 'ddb-page' }, children)
+        h('div', { className: 'ddb-layout' },
+          h('div', { className: 'ddb-col' },
+            h('div', { className: 'ddb-section' },
+              h('div', { className: 'ddb-section-head' },
+                h('h2', { className: 'ddb-h2' }, t('其他设备', 'Other devices')),
+                h('span', { className: 'ddb-hint' }, String(others.length)),
+              ),
+              others.length === 0
+                ? h('div', { className: 'ddb-empty' },
+                    h('strong', null, t('还没有接入设备', 'No devices yet')),
+                    t('同一 Tailscale 网络、同一 DeepSeek 账号的设备会自动出现。', 'Devices on the same tailnet and DeepSeek account appear automatically.'),
+                  )
+                : h('div', { className: 'ddb-grid' },
+                    others.map((device) => h(DeviceCard, { key: device.id, device, onRemove: remove, onOpen: openRemote })),
+                  ),
+            ),
+
+            h('div', { className: 'ddb-section' },
+              h('div', { className: 'ddb-section-head' }, h('h2', { className: 'ddb-h2' }, t('手动添加', 'Add manually'))),
+              h('div', { className: 'ddb-card' },
+                h('div', { className: 'ddb-form' },
+                  h('input', {
+                    className: 'ddb-input', value: address,
+                    placeholder: t('对方地址，如 https://peer.tailnet.ts.net', 'Peer origin, e.g. https://peer.tailnet.ts.net'),
+                    onChange: (event) => setAddress(event.target.value),
+                  }),
+                  h('input', {
+                    className: 'ddb-input ddb-code-input', value: pairCode,
+                    placeholder: t('6 位配对码', '6-digit code'), maxLength: 6,
+                    onChange: (event) => setPairCode(event.target.value.replace(/\D/g, '')),
+                  }),
+                  h('button', {
+                    className: 'ddb-btn primary',
+                    disabled: busy || !address.trim() || pairCode.length !== 6,
+                    onClick: () => void addDevice(),
+                  }, t('接入', 'Attach')),
+                ),
+                state.discovery?.error
+                  ? h('div', { className: 'ddb-hint', style: { marginTop: 10 } },
+                      t('自动发现不可用：', 'Automatic discovery unavailable: ') + state.discovery.error)
+                  : null,
+              ),
+            ),
+          ),
+
+          h('div', { className: 'ddb-col ddb-side' },
+            self ? h('div', { className: 'ddb-section' },
+              h('div', { className: 'ddb-section-head' }, h('h2', { className: 'ddb-h2' }, t('本机', 'This device'))),
+              h(SelfCard, { self, busy, code, onToggle: () => void toggleAttach(), onMint: () => void mintCode() }),
+            ) : null,
+
+            state.tailscale ? h('div', { className: 'ddb-section' },
+              h('div', { className: 'ddb-section-head' }, h('h2', { className: 'ddb-h2' }, 'Tailscale')),
+              h(TailscaleCard, {
+                status: state.tailscale,
+                install,
+                onInstall: () => void installTailscale(),
+                onServe: () => void configureServe(),
+              }),
+            ) : null,
+
+            h('div', { className: 'ddb-section' },
+              h('div', { className: 'ddb-section-head' }, h('h2', { className: 'ddb-h2' }, t('远程会话', 'Remote sessions'))),
+              h(LinksCard, { mirrors: state.mirrors }),
+            ),
+          ),
+        ),
+      )
     }
 
     return {
