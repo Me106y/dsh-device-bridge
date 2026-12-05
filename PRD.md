@@ -361,7 +361,9 @@ A 侧一条会话要能被原生 UI 渲染，靠三个接缝组合：
 | 2026-12-04 | R4 的持久化面 | 同时落 `assistant/message` + `step/end` + `turn/end`，整段回答可回看。 |
 | 2026-12-04 | Tailscale 暴露与鉴权 | `https://weimacbook-air.tailc92fe1.ts.net/dsh-device-bridge/v1/handshake` 返回 200；`/v1/self`、`/probe` 无 token 返回 401；经 tailnet 的实际配对成功（paired 1）。 |
 | 2026-12-04 | 一键安装 | 已实现下载 + sha256 + Apple 签名校验 + 管理员授权；本机由用户手动完成安装，自动安装路径未在本会话点击验证。 |
-| 2026-12-04 | 真实双设备发现 | **未验证**：同账号的 `rog`（linux）离线，tailnet 上另一台在线设备属于不同账号，被正确过滤。 |
+| 2026-12-05 | 真实双设备发现 | **通过**：Mac 通过 `tailscale status` 发现同账号在线的 `rog`，握手校验协议通过，设备列表显示 `ROG online=True`。 |
+| 2026-12-05 | 跨 tailnet 配对 | **通过**：rog 生成 6 位码，Mac 经 `https://rog.tailc92fe1.ts.net` 完成配对；双方 `paired` 列表各自可见。 |
+| 2026-12-05 | B 端部署（Linux） | 通过：Node 24.23（镜像安装）、DSH 0.2.2-rc.5、pnpm 11、插件加入 `web` profile 的 bundles，`dsh --profile web --port 3081` 启动成功。 |
 
 结论：Q13 的“A 原生渲染 B 的执行”在 0.2.2-rc.5 上成立；R2（内容是否落 A 的磁盘）仍待定。
 

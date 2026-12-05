@@ -56,6 +56,10 @@ restart before new JavaScript is loaded.
   token-gated routes answer 401 without a paired token; pairing through the tailnet succeeds.
 - Dedicated loopback bridge listener (Q47) because `tailscale serve` strips the mount prefix and
   makes proxied requests look like loopback.
+- Real two-device: the Mac discovers `rog` (Linux, same tailnet account) automatically and pairs
+  through `https://rog.tailc92fe1.ts.net`; both sides list the peer afterwards.
+- Known gap: the bridge listener uses an ephemeral port, so a DSH restart leaves the existing
+  `tailscale serve` target stale until **Run serve** is pressed again.
 
 ## Security notes (M0)
 
