@@ -63,6 +63,25 @@ restart before new JavaScript is loaded.
 - Known gap: the bridge listener uses an ephemeral port, so a DSH restart leaves the existing
   `tailscale serve` target stale until **Run serve** is pressed again.
 
+## Run the host as a service (Linux)
+
+```sh
+./scripts/install-linux-service.sh 3081
+```
+
+The script writes `~/.config/systemd/user/dsh-device-bridge.service`, enables it with
+`--no-open` (a service must not launch a browser), and starts it. With lingering enabled
+(`loginctl enable-linger $USER`) the host keeps running after logout.
+
+## Package the bundle
+
+```sh
+pnpm --dir packages/plugin pack
+```
+
+This produces `packages/plugin/dsh-device-bridge-<version>.tgz` containing only the host,
+client, locale, docs, icon, and patch files.
+
 ## Security notes (M0)
 
 - Only `/dsh-device-bridge/*` is meant to be exposed (`tailscale serve` path mount).
