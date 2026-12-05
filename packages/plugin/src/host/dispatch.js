@@ -547,6 +547,13 @@ export async function dispatch(req, res, config, ctx) {
       return
     }
 
+    if (method === 'GET' && pathname === `${API_PREFIX}/remote/mirrors`) {
+      if (!local) return void unauthorized(res)
+      const remote = await loadRemote()
+      sendJson(res, 200, { mirrors: remote.listMirrorStatus() })
+      return
+    }
+
     const approvalAnswerMatch = new RegExp(`^${API_PREFIX}/remote/approvals/([^/]+)$`).exec(pathname)
     if (method === 'POST' && approvalAnswerMatch) {
       const body = await readJson(req)

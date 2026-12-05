@@ -157,7 +157,7 @@ window.__ModuleLoader__.load({
     }
 
     function Page() {
-      const [state, setState] = React.useState({ loading: true, devices: [], self: null, tailscale: null, discovery: null, error: null })
+      const [state, setState] = React.useState({ loading: true, devices: [], self: null, tailscale: null, mirrors: [], discovery: null, error: null })
       const [code, setCode] = React.useState(null)
       const [address, setAddress] = React.useState('')
       const [pairCode, setPairCode] = React.useState('')
@@ -167,21 +167,24 @@ window.__ModuleLoader__.load({
 
       const load = React.useCallback(async () => {
         try {
-          const [devicesResponse, selfResponse, tailscaleResponse] = await Promise.all([
+          const [devicesResponse, selfResponse, tailscaleResponse, mirrorsResponse] = await Promise.all([
             fetch(`${API}/devices`, { headers: { accept: 'application/json' } }),
             fetch(`${API}/self`, { headers: { accept: 'application/json' } }),
             fetch(`${API}/tailscale`, { headers: { accept: 'application/json' } }),
+            fetch(`${API}/remote/mirrors`, { headers: { accept: 'application/json' } }),
           ])
           if (!devicesResponse.ok) throw new Error(`HTTP ${devicesResponse.status}`)
           const devicesBody = await devicesResponse.json()
           const selfBody = selfResponse.ok ? await selfResponse.json() : null
           const tailscaleBody = tailscaleResponse.ok ? await tailscaleResponse.json() : null
+          const mirrorsBody = mirrorsResponse.ok ? await mirrorsResponse.json() : null
           setState({
             loading: false,
             devices: Array.isArray(devicesBody.devices) ? devicesBody.devices : [],
             discovery: devicesBody.discovery ?? null,
             self: selfBody,
             tailscale: tailscaleBody,
+            mirrors: Array.isArray(mirrorsBody?.mirrors) ? mirrorsBody.mirrors : [],
             error: null,
           })
         } catch (error) {
@@ -459,6 +462,23 @@ window.__ModuleLoader__.load({
           others.map((device) => h(Card, { key: device.id, device, onRemove: remove })),
         ),
       ))
+      if (state.mirrors.length > 0) {
+        const label = (status) => status === 'connected'
+          ? t('已连接', 'Connected')
+          : status === 'retrying' ? t('重连中', 'Retrying') : t('降级', 'Degraded')
+        children.push(h('div', { className: 'ddb-section', key: 'mirrors' },
+          h('h2', { className: 'ddb-h2' }, t('远程会话连接', 'Remote session links')),
+          h('div', { className: 'ddb-card' },
+            state.mirrors.map((mirror) => h('div', { className: 'ddb-row', key: mirror.localSessionId },
+              h(Dot, { online: mirror.status === 'connected' }),
+              h('span', null, (mirror.deviceName || mirror.deviceId || '').slice(0, 18)),
+              h('span', { className: 'ddb-meta' }, `${mirror.remoteSessionId.slice(0, 8)} · ${label(mirror.status)}`),
+              mirror.lastError ? h('span', { className: 'ddb-meta' }, '· ' + mirror.lastError) : null,
+            )),
+          ),
+        ))
+      }
+
       return h('div', { className: 'ddb-page' }, children)
     }
 

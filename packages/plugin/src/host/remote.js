@@ -354,6 +354,24 @@ async function handleApproval(ctx, state, message) {
   await postApproval(state.target.device, message.id, outcome).catch(() => {})
 }
 
+/** Per-mirror connection state surfaced to the Devices page. */
+const STATUS = Symbol.for('dsh-device-bridge.status')
+const statuses = (globalThis[STATUS] ??= new Map())
+
+function setStatus(localSessionId, patch) {
+  const current = statuses.get(localSessionId) ?? {
+    localSessionId,
+    status: 'connecting',
+    lastError: null,
+    updatedAt: Date.now(),
+  }
+  statuses.set(localSessionId, { ...current, ...patch, updatedAt: Date.now() })
+}
+
+export function listMirrorStatus() {
+  return [...statuses.values()].sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
 /** Live mirror state: last remote seq and the stream controller. */
 const MIRRORS = Symbol.for('dsh-device-bridge.mirrors')
 const mirrors = (globalThis[MIRRORS] ??= new Map())
@@ -472,13 +490,16 @@ function startStream(ctx, localSessionId, target, fromSeq, mapping) {
     while (!state.stopped) {
       try {
         await catchUp(state)
+        setStatus(localSessionId, { status: 'connected', lastError: null })
         await consumeStream(ctx, state)
         state.attempts = 0
       } catch (error) {
+        const message = String(error?.message ?? error)
+        setStatus(localSessionId, { status: 'retrying', lastError: message })
         if (state.stopped) break
         try {
           const mirror = await mirrorModule()
-          mirror.notePoll(localSessionId, { error: String(error?.message ?? error) })
+          mirror.notePoll(localSessionId, { error: message })
         } catch {}
       }
       if (state.stopped) break
@@ -531,9 +552,18 @@ export async function createMirror(ctx, deviceId, remoteSessionId) {
   }
 
   const target = { device, remoteSessionId }
+  setStatus(created.sessionId, { deviceId: device.id, deviceName: device.name, remoteSessionId, status: 'connecting' })
+  const recordFailure = (error) => setStatus(created.sessionId, {
+    status: 'degraded',
+    lastError: String(error?.message ?? error),
+  })
   mirror.setStubHooks(created.sessionId, {
-    prompt: (text, mode) => promptRemote(target, text, mode).catch(() => {}),
-    cancel: () => cancelRemote(target).catch(() => {}),
+    prompt: (text, mode) => promptRemote(target, text, mode)
+      .then(() => setStatus(created.sessionId, { lastError: null }))
+      .catch(recordFailure),
+    cancel: () => cancelRemote(target)
+      .then(() => setStatus(created.sessionId, { lastError: null }))
+      .catch(recordFailure),
   })
   startStream(ctx, created.sessionId, target, lastSeq, mapping)
 
