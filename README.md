@@ -63,6 +63,22 @@ restart before new JavaScript is loaded.
 - Known gap: the bridge listener uses an ephemeral port, so a DSH restart leaves the existing
   `tailscale serve` target stale until **Run serve** is pressed again.
 
+## One-shot host install (Linux)
+
+On the machine that should be controlled:
+
+```sh
+./scripts/install-agent.sh /abs/path/to/dsh-device-bridge/packages/plugin web 3081
+```
+
+It checks Node >= 24.9, installs the bundle into the `web` profile, adds the bundle
+entry, and enables the systemd user service. Remove it with:
+
+```sh
+./scripts/uninstall-agent.sh web            # keep local device state
+./scripts/uninstall-agent.sh web --purge-state
+```
+
 ## Run the host as a service (Linux)
 
 ```sh
