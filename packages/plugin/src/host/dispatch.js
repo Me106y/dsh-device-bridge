@@ -516,6 +516,8 @@ export async function dispatch(req, res, config, ctx) {
         'x-accel-buffering': 'no',
       })
       const send = (payload) => { try { res.write(`data: ${JSON.stringify(payload)}\n\n`) } catch {} }
+      remote.addWatcher(id, send)
+      remote.ensureApprovalBridge(ctx)
       send({ kind: 'ready' })
       const offEvent = ctx.on('session/event', (session, event) => {
         if (session.id !== id) return
@@ -527,11 +529,22 @@ export async function dispatch(req, res, config, ctx) {
       }, { global: true })
       const keepAlive = setInterval(() => send({ kind: 'ping' }), 15_000)
       req.on('close', () => {
+        remote.removeWatcher(id, send)
         clearInterval(keepAlive)
         offEvent?.()
         offFrame?.()
         try { res.end() } catch {}
       })
+      return
+    }
+
+    const approvalAnswerMatch = new RegExp(`^${API_PREFIX}/remote/approvals/([^/]+)$`).exec(pathname)
+    if (method === 'POST' && approvalAnswerMatch) {
+      const body = await readJson(req)
+      const remote = await loadRemote()
+      const ok = remote.resolveApproval(decodeURIComponent(approvalAnswerMatch[1]), String(body.decision ?? 'cancelled'))
+      if (!ok) { sendError(res, 404, 'not-found', 'Unknown or expired approval.'); return }
+      sendJson(res, 200, { ok: true })
       return
     }
 

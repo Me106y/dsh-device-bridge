@@ -194,6 +194,101 @@ export async function listDeviceSessions(deviceId) {
   }
 }
 
+/** Live SSE watchers per remote session, and pending approval decisions. */
+const APPROVALS = Symbol.for('dsh-device-bridge.approvals')
+const approvalState = (globalThis[APPROVALS] ??= {
+  watchers: new Map(),
+  pending: new Map(),
+  bridge: false,
+})
+
+export function addWatcher(sessionId, send) {
+  let set = approvalState.watchers.get(sessionId)
+  if (!set) { set = new Set(); approvalState.watchers.set(sessionId, set) }
+  set.add(send)
+}
+
+export function removeWatcher(sessionId, send) {
+  approvalState.watchers.get(sessionId)?.delete(send)
+}
+
+/**
+ * Install the approval waterfall bridge once. It only takes over when this
+ * device has a live watcher for the asking session; otherwise the ordinary
+ * local answerers (the B UI) keep their behavior. A timeout or a vanished
+ * watcher resolves to `cancelled`, never to a grant.
+ */
+export function ensureApprovalBridge(ctx) {
+  if (approvalState.bridge) return
+  approvalState.bridge = true
+  ctx.on('approval/request', async (req, next) => {
+    const watchers = approvalState.watchers.get(req.agent.session.id)
+    if (!watchers || watchers.size === 0) return next()
+    const id = randomUUID()
+    const decision = await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        approvalState.pending.delete(id)
+        resolve('cancelled')
+      }, 180_000)
+      approvalState.pending.set(id, (value) => {
+        clearTimeout(timer)
+        approvalState.pending.delete(id)
+        resolve(value)
+      })
+      for (const send of watchers) {
+        send({
+          kind: 'approval',
+          id,
+          toolName: req.toolName,
+          reason: req.reason ?? null,
+          displayReason: req.displayReason ?? null,
+        })
+      }
+    })
+    return decision
+  })
+}
+
+export function resolveApproval(id, decision) {
+  const resolve = approvalState.pending.get(id)
+  if (!resolve) return false
+  const allowed = new Set(['allowed-once', 'rejected', 'cancelled', 'unavailable'])
+  resolve(allowed.has(decision) ? decision : 'unavailable')
+  return true
+}
+
+async function postApproval(device, id, decision) {
+  return deviceFetch(device, `${API_PREFIX}/remote/approvals/${encodeURIComponent(id)}`, {
+    method: 'POST',
+    body: JSON.stringify({ decision }),
+  })
+}
+
+/** A side: show a remote approval in the native surface and return the answer. */
+async function handleApproval(ctx, state, message) {
+  const mirror = await mirrorModule()
+  const stub = mirror.stubSession(state.localSessionId)
+  const approval = ctx.get?.('approval')
+  let outcome = 'cancelled'
+  if (stub && approval?.request) {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      try {
+        outcome = await approval.request({
+          agent: stub,
+          toolName: message.toolName,
+          ...(message.reason ? { reason: message.reason } : {}),
+          ...(message.displayReason ? { displayReason: message.displayReason } : {}),
+        })
+        break
+      } catch {
+        // The mirrored turn may not be open yet; wait briefly and retry.
+        await new Promise((resolve) => setTimeout(resolve, 800))
+      }
+    }
+  }
+  await postApproval(state.target.device, message.id, outcome).catch(() => {})
+}
+
 /** Live mirror state: last remote seq and the stream controller. */
 const MIRRORS = Symbol.for('dsh-device-bridge.mirrors')
 const mirrors = (globalThis[MIRRORS] ??= new Map())
@@ -239,6 +334,10 @@ async function handleStreamMessage(ctx, state, message) {
     mirror.appendStubEvents(state.localSessionId, [message.input])
     state.lastSeq = message.seq
     mirror.notePoll(state.localSessionId)
+    return
+  }
+  if (message?.kind === 'approval') {
+    await handleApproval(ctx, state, message)
     return
   }
   if (message?.kind === 'frame') {
