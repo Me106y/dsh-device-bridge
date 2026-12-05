@@ -75,7 +75,53 @@ window.__ModuleLoader__.load({
       return h('span', { className: 'ddb-badge' }, children)
     }
 
-    function Card({ device, onRemove }) {
+    function SessionPicker({ device, onOpen }) {
+      const [state, setState] = React.useState({ loading: false, sessions: null, error: null })
+      const [selected, setSelected] = React.useState('')
+
+      const load = React.useCallback(async () => {
+        setState({ loading: true, sessions: null, error: null })
+        try {
+          const response = await fetch(`${API}/remote/devices/${encodeURIComponent(device.id)}/sessions`)
+          const body = await response.json()
+          if (!response.ok) throw new Error(body?.error?.message || `HTTP ${response.status}`)
+          setState({ loading: false, sessions: body.sessions ?? [], error: null })
+        } catch (error) {
+          setState({ loading: false, sessions: null, error: String(error?.message ?? error) })
+        }
+      }, [device.id])
+
+      React.useEffect(() => { void load() }, [load])
+
+      if (state.loading) return h('span', { className: 'ddb-meta' }, t('读取会话…', 'Loading sessions…'))
+      if (state.error) {
+        return h('div', { className: 'ddb-row' },
+          h('span', { className: 'ddb-meta' }, t('无法读取：', 'Unavailable: ') + state.error),
+          h('button', { className: 'ddb-btn', onClick: () => void load() }, t('重试', 'Retry')),
+        )
+      }
+      if (!state.sessions || state.sessions.length === 0) {
+        return h('span', { className: 'ddb-meta' }, t('对方没有可镜像的会话', 'No sessions to mirror'))
+      }
+      return h('div', { className: 'ddb-form' },
+        h('select', {
+          className: 'ddb-input',
+          value: selected,
+          onChange: (event) => setSelected(event.target.value),
+        },
+          h('option', { value: '' }, t('选择会话…', 'Pick a session…')),
+          state.sessions.map((session) => h('option', { key: session.id, value: session.id },
+            `${(session.cwd || '').split('/').pop() || 'session'} · ${session.id.slice(0, 8)}${session.active ? ' ●' : ''}`)),
+        ),
+        h('button', {
+          className: 'ddb-btn primary',
+          disabled: !selected,
+          onClick: () => onOpen(device, selected),
+        }, t('打开', 'Open')),
+      )
+    }
+
+    function Card({ device, onRemove, onOpen }) {
       const online = device.online === true
       return h('div', { className: 'ddb-card' },
         h('div', { className: 'ddb-row' },
@@ -201,6 +247,26 @@ window.__ModuleLoader__.load({
           setNote(t('接入失败：', 'Attach failed: ') + String(error?.message ?? error))
         } finally { setBusy(false) }
       }, [address, pairCode, load])
+
+      const openRemote = React.useCallback(async (device, remoteSessionId) => {
+        setNote(t('正在镜像远程会话…', 'Mirroring the remote session…'))
+        try {
+          const response = await fetch(`${API}/remote/devices/${encodeURIComponent(device.id)}/mirror`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId: remoteSessionId }),
+          })
+          const body = await response.json()
+          if (!response.ok) throw new Error(body?.error?.message || `HTTP ${response.status}`)
+          if (pluginCtx) {
+            pluginCtx.layout.selectPanel(null)
+            pluginCtx.uiWorkspace.openSession(body.sessionId)
+          }
+          setNote(t('已打开镜像会话（只读）', 'Mirror opened (read-only)'))
+        } catch (error) {
+          setNote(t('镜像失败：', 'Mirror failed: ') + String(error?.message ?? error))
+        }
+      }, [])
 
       const remove = React.useCallback(async (device) => {
         try {

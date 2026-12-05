@@ -192,6 +192,18 @@ export async function streamDemo(ctx, sessionId, text = '你好，来自另一�
   return { sessionId, frames: chunks.length + 2, seq }
 }
 
+/** Append already-normalized event inputs to a stub session (M1 mirroring). */
+export function appendStubEvents(sessionId, inputs) {
+  const entry = stubs.get(sessionId)
+  if (!entry) throw new Error('unknown stub session')
+  return entry.session.append(inputs)
+}
+
+/** The live Session of a stub, or undefined. */
+export function stubSession(sessionId) {
+  return stubs.get(sessionId)?.session
+}
+
 export function disposeStub(sessionId) {
   stubs.delete(sessionId)
 }

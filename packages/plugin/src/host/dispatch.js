@@ -17,6 +17,13 @@ import { discoverDevices, tailscaleCandidates, tailscaleInfo, tailscaleInstalled
 import { isLoopback, readJson, requestPath, sendError, sendJson } from './http.js'
 import { getInstallJob, installSupported, startInstall } from './tailscale-install.js'
 
+/** M1 remote mirroring loaded with a cache-busting suffix like mirror.js. */
+async function loadRemote() {
+  const url = new URL('./remote.js', import.meta.url)
+  url.searchParams.set('t', String(Date.now()))
+  return import(url.href)
+}
+
 /**
  * The probe module is imported with a cache-busting suffix so its code can be
  * iterated without restarting the app; its stub registry lives on globalThis.
@@ -447,6 +454,38 @@ export async function dispatch(req, res, config, ctx) {
         statePath: statePath(),
         tailscale,
       })
+      return
+    }
+
+    // M1a: stored sessions of this device, and mirroring a peer's session.
+    if (method === 'GET' && pathname === `${API_PREFIX}/remote/sessions`) {
+      const remote = await loadRemote()
+      sendJson(res, 200, { sessions: await remote.listStoredSessions(ctx) })
+      return
+    }
+
+    const historyMatch = new RegExp(`^${API_PREFIX}/remote/sessions/([^/]+)/history$`).exec(pathname)
+    if (method === 'GET' && historyMatch) {
+      const remote = await loadRemote()
+      sendJson(res, 200, await remote.readStoredHistory(ctx, decodeURIComponent(historyMatch[1])))
+      return
+    }
+
+    const peerSessionsMatch = new RegExp(`^${API_PREFIX}/remote/devices/([^/]+)/sessions$`).exec(pathname)
+    if (method === 'GET' && peerSessionsMatch) {
+      if (!local) return void unauthorized(res)
+      const remote = await loadRemote()
+      sendJson(res, 200, await remote.listDeviceSessions(decodeURIComponent(peerSessionsMatch[1])))
+      return
+    }
+
+    const mirrorMatch = new RegExp(`^${API_PREFIX}/remote/devices/([^/]+)/mirror$`).exec(pathname)
+    if (method === 'POST' && mirrorMatch) {
+      if (!local) return void unauthorized(res)
+      const body = await readJson(req)
+      if (!body.sessionId) { sendError(res, 400, 'bad-request', 'sessionId is required.'); return }
+      const remote = await loadRemote()
+      sendJson(res, 200, await remote.createMirror(ctx, decodeURIComponent(mirrorMatch[1]), String(body.sessionId)))
       return
     }
 
