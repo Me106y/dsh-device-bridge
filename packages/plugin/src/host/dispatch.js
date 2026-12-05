@@ -93,12 +93,15 @@ function mergeDevices(state, discovered, config) {
     updateState((next) => {
       next.devices = next.devices ?? {}
       for (const device of discovered) {
+        const previous = next.devices[device.id] ?? {}
         next.devices[device.id] = {
+          ...previous,
           id: device.id,
-          name: device.name,
-          account: device.account,
-          dns: device.dns,
-          pluginVersion: device.pluginVersion,
+          name: device.name ?? previous.name,
+          account: device.account ?? previous.account,
+          // Keep a paired origin (scheme included); discovery reports a bare DNS name.
+          dns: previous.dns ?? device.dns,
+          pluginVersion: device.pluginVersion ?? previous.pluginVersion,
           lastSeen: now,
         }
       }

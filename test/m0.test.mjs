@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'ddb-test-'))
+process.env.DSH_DEVICE_BRIDGE_AUTO_SERVE = '0'
 
 const plugin = await import('../packages/plugin/index.js')
 

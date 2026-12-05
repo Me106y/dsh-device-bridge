@@ -68,7 +68,9 @@ async function deviceFetch(device, path, init = {}) {
   if (!device.dns) {
     throw Object.assign(new Error('device has no address'), { status: 400, code: 'bad-request' })
   }
-  const url = `${String(device.dns).replace(/\/+$/, '')}${path}`
+  const raw = String(device.dns ?? '')
+  const origin = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
+  const url = `${origin.replace(/\/+$/, '')}${path}`
   let response
   try {
     response = await fetch(url, {
