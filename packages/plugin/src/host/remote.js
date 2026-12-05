@@ -373,6 +373,23 @@ async function postApproval(device, id, decision) {
   })
 }
 
+/** Debug: the mirrored session's own event order (seq, type, turn). */
+export async function mirrorLog(ctx, localSessionId, limit = 60) {
+  const handle = await ctx.sessionPersistence.open(localSessionId, 'read')
+  try {
+    const { events } = await handle.read(0)
+    const rows = events.map((event) => ({
+      seq: event.seq,
+      type: event.type,
+      turn: event.data?.turn ?? null,
+      step: event.data?.step ?? null,
+    }))
+    return { total: rows.length, head: rows.slice(0, limit), tail: rows.slice(-limit) }
+  } finally {
+    await handle.close?.()
+  }
+}
+
 /** Test/debug: download one file into a mirror placeholder and report where it landed. */
 export async function downloadForMirror(localSessionId, path) {
   const state = mirrors.get(localSessionId)
@@ -467,16 +484,50 @@ async function catchUp(state) {
   state.lastSeq = fresh[fresh.length - 1].seq
 }
 
+function turnStepOfDurable(input) {
+  const [type, data] = input ?? []
+  if (type !== 'assistant/message' || !data) return null
+  return { turn: data.turn, step: data.step }
+}
+
+async function emitEnd(ctx, state, end) {
+  const mirror = await mirrorModule()
+  await mirror.emitStreamFrame(ctx, state.localSessionId, end.frame)
+  const kind = end.frame?.outcome?.kind ?? 'abandoned'
+  state.settlements = state.settlements ?? { committed: 0, abandoned: 0 }
+  state.settlements[kind] = (state.settlements[kind] ?? 0) + 1
+  setStatus(state.localSessionId, { settlements: { ...state.settlements } })
+}
+
 async function handleStreamMessage(ctx, state, message) {
   if (message?.kind === 'event') {
     if ((message.seq ?? -1) <= state.lastSeq) return
     const mirror = await mirrorModule()
     const input = prepareInput(message.input, state.mapping)
-    mirror.appendStubEvents(state.localSessionId, [input])
+    const appended = mirror.appendStubEvents(state.localSessionId, [input])
     const paths = filePathsIn(input, state.mapping?.from)
     prefetchFiles(state.target.device, state.target.remoteSessionId, state.mapping, paths)
     state.lastSeq = message.seq
     mirror.notePoll(state.localSessionId)
+
+    // A buffered committed end waits for the durable settlement so the native
+    // fold can publish it with a local seq instead of rebaselining.
+    const where = turnStepOfDurable(input)
+    if (where) {
+      const event = appended.find((item) => item.type === 'assistant/message')
+      if (event) state.lastAssistant = { turn: where.turn, step: where.step, seq: event.seq }
+    }
+    const pending = state.pendingEnd
+    if (where && pending && pending.turn === where.turn && pending.step === where.step) {
+      const event = appended.find((item) => item.type === 'assistant/message')
+      if (event) {
+        state.pendingEnd = null
+        clearTimeout(pending.timer)
+        await emitEnd(ctx, state, {
+          frame: { ...pending.frame, outcome: { kind: 'committed', eventType: 'assistant/message', seq: event.seq } },
+        })
+      }
+    }
     return
   }
   if (message?.kind === 'approval') {
@@ -486,11 +537,54 @@ async function handleStreamMessage(ctx, state, message) {
   if (message?.kind === 'frame') {
     const frame = message.frame
     if (!frame) return
-    const mirror = await mirrorModule()
-    // The durable settlement seq belongs to the remote log, so let the native
-    // fold retire the transient rows and publish the mirrored event instead.
-    const mapped = frame.type === 'end' ? { ...frame, outcome: { kind: 'abandoned' } } : frame
-    await mirror.emitStreamFrame(ctx, state.localSessionId, mapped)
+    if (frame.type === 'start') {
+      state.attempts.set(frame.attemptId, { turn: frame.turn, step: frame.step, revision: frame.revision, index: 0 })
+      const mirror = await mirrorModule()
+      await mirror.emitStreamFrame(ctx, state.localSessionId, frame)
+      return
+    }
+    if (frame.type === 'chunk') {
+      const attempt = state.attempts.get(frame.attemptId)
+      if (attempt) attempt.revision = frame.revision
+      const mirror = await mirrorModule()
+      await mirror.emitStreamFrame(ctx, state.localSessionId, frame)
+      return
+    }
+    if (frame.type === 'end') {
+      const attempt = state.attempts.get(frame.attemptId)
+      state.attempts.delete(frame.attemptId)
+      if (frame.outcome?.kind === 'committed' && attempt) {
+        if (state.lastAssistant && state.lastAssistant.turn === attempt.turn && state.lastAssistant.step === attempt.step) {
+          const settled = state.lastAssistant
+          state.lastAssistant = null
+          await emitEnd(ctx, state, {
+            frame: { ...frame, outcome: { kind: 'committed', eventType: 'assistant/message', seq: settled.seq } },
+          })
+          return
+        }
+        if (state.pendingEnd) {
+          clearTimeout(state.pendingEnd.timer)
+          await emitEnd(ctx, state, { frame: { ...state.pendingEnd.frame, outcome: { kind: 'abandoned' } } })
+        }
+        const pending = {
+          frame: { ...frame, outcome: { kind: 'abandoned' } },
+          turn: attempt.turn,
+          step: attempt.step,
+          timer: null,
+        }
+        // If the durable settlement never arrives, retire the transient rows.
+        pending.timer = setTimeout(() => {
+          if (state.pendingEnd === pending) {
+            state.pendingEnd = null
+            void emitEnd(ctx, state, { frame: { ...pending.frame, outcome: { kind: 'abandoned' } } }).catch(() => {})
+          }
+        }, 2_000)
+        state.pendingEnd = pending
+        return
+      }
+      const mirror = await mirrorModule()
+      await mirror.emitStreamFrame(ctx, state.localSessionId, { ...frame, outcome: { kind: 'abandoned' } })
+    }
   }
 }
 
@@ -541,6 +635,8 @@ function startStream(ctx, localSessionId, target, fromSeq, mapping) {
     controller: new AbortController(),
     attempts: 0,
     mapping,
+    attempts: new Map(),
+    pendingEnd: null,
   }
   mirrors.set(localSessionId, state)
   const loop = async () => {
@@ -636,7 +732,14 @@ export async function createMirror(ctx, deviceId, remoteSessionId, options = {})
   })
   startStream(ctx, created.sessionId, target, lastSeq, mapping)
 
-  const title = `${device.name || device.id} · ${basename(history.header?.cwd ?? '') || remoteSessionId.slice(0, 8)}`
+  const workspaceName = basename(history.header?.cwd ?? '') || remoteSessionId.slice(0, 8)
+  const title = `${device.name || device.id} · ${workspaceName}`
+  try {
+    const session = mirror.stubSession(created.sessionId)
+    session?.append?.(['session/title', { title, messageSeqs: [], source: 'user' }])
+  } catch {
+    // The title plugin may not be composed; the tree then keeps its fallback.
+  }
   return {
     sessionId: created.sessionId,
     device: { id: device.id, name: device.name },

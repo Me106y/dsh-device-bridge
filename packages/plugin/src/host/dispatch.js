@@ -469,6 +469,14 @@ export async function dispatch(req, res, config, ctx) {
       return
     }
 
+    const logMatch = new RegExp(`^${ROUTE_PREFIX}/probe/mirror/([^/]+)/log$`).exec(pathname)
+    if (method === 'GET' && logMatch) {
+      if (!local) return void unauthorized(res)
+      const remote = await loadRemote()
+      sendJson(res, 200, await remote.mirrorLog(ctx, decodeURIComponent(logMatch[1])))
+      return
+    }
+
     const fetchMatch = new RegExp(`^${ROUTE_PREFIX}/probe/mirror/([^/]+)/fetch$`).exec(pathname)
     if (method === 'POST' && fetchMatch) {
       if (!local) return void unauthorized(res)
