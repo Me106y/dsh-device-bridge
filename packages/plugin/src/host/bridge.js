@@ -76,14 +76,25 @@ export function startBridge(ctx, config) {
   // (or a test run) alive on its own.
   server.unref()
 
-  const listening = new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address()
-      process.env.DSH_DEVICE_BRIDGE_PORT = String(port)
-      resolve(port)
-    })
+  // Prefer a stable port so an existing `tailscale serve` target stays valid
+  // across restarts; fall back to an ephemeral port when it is taken.
+  const preferred = Number(config?.bridgePort) || 41309
+  const listen = (port) => new Promise((resolve, reject) => {
+    const onError = (error) => {
+      server.off('listening', onListening)
+      reject(error)
+    }
+    const onListening = () => {
+      server.off('error', onError)
+      const { port: bound } = server.address()
+      process.env.DSH_DEVICE_BRIDGE_PORT = String(bound)
+      resolve(bound)
+    }
+    server.once('error', onError)
+    server.once('listening', onListening)
+    server.listen(port, '127.0.0.1')
   })
+  const listening = listen(preferred).catch(() => listen(0))
 
   ctx.effect(() => () => {
     delete process.env.DSH_DEVICE_BRIDGE_PORT

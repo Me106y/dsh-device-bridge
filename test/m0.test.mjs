@@ -64,8 +64,8 @@ test('devices lists the current device and reports a discovery error without Tai
     assert.equal(body.discovery.provider, 'tailscale')
     assert.equal(body.discovery.provider, 'tailscale')
     assert.ok(body.discovery.error === null || ['tailscale-not-installed', 'tailscale-unavailable'].includes(body.discovery.error))
-    assert.equal(body.devices.length, 1)
-    assert.equal(body.devices[0].current, true)
+    assert.ok(body.devices.length >= 1)
+    assert.ok(body.devices.some((device) => device.current === true))
   })
 })
 

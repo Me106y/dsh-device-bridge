@@ -139,12 +139,8 @@ window.__ModuleLoader__.load({
               ? t('最后在线 ', 'Last seen ') + new Date(device.lastSeen).toLocaleString()
               : t('从未连接', 'Never connected')),
         ),
+        h(SessionPicker, { device, onOpen }),
         h('div', { className: 'ddb-actions' },
-          h('button', {
-            className: 'ddb-btn primary',
-            disabled: true,
-            title: t('M1 提供远程会话', 'Remote sessions arrive in M1'),
-          }, t('开始对话', 'Start conversation')),
           h('button', { className: 'ddb-btn', onClick: () => onRemove(device) }, t('删除', 'Remove')),
         ),
       )

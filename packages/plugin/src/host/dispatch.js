@@ -175,7 +175,8 @@ export async function dispatch(req, res, config, ctx) {
               headers: { accept: 'application/json' },
               signal: AbortSignal.timeout(3_000),
             })
-            reachable = response.ok
+            const body = await response.json().catch(() => null)
+            reachable = response.ok && body?.protocol === PROTOCOL_VERSION
           } catch { reachable = false }
         }
         sendJson(res, 200, {
@@ -264,7 +265,9 @@ export async function dispatch(req, res, config, ctx) {
         name: deviceName(config),
         origin,
         attachEnabled: state.attach?.enabled !== false,
-        paired: Object.values(state.devices ?? {}).map((device) => ({
+        paired: Object.values(state.devices ?? {})
+          .filter((device) => device.id !== state.deviceId)
+          .map((device) => ({
           id: device.id, name: device.name, dns: device.dns ?? null,
           pairedAt: device.pairedAt ?? null, lastSeen: device.lastSeen ?? null,
         })),

@@ -6,4 +6,5 @@
         enabled: true
         routePrefix: /dsh-device-bridge
         discovery: tailscale
+        bridgePort: 41309
         deviceName: ''
