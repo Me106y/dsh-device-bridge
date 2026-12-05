@@ -209,6 +209,15 @@ export async function streamDemo(ctx, sessionId, text = '你好，来自另一�
   return { sessionId, frames: chunks.length + 2, seq }
 }
 
+/** Publish one live assistant frame through the stub's agent scope. */
+export async function emitStreamFrame(ctx, sessionId, frame) {
+  const entry = stubs.get(sessionId)
+  if (!entry) return
+  const { agentEvents } = await loadModules()
+  entry.frames = (entry.frames ?? 0) + 1
+  agentEvents(ctx, entry.stub).emit('agent/assistant-stream', { frame })
+}
+
 /** Test hook: route text through the stub's followup (as the chat surface would). */
 export async function sayToStub(ctx, sessionId, text) {
   const entry = stubs.get(sessionId)
@@ -244,7 +253,12 @@ export function notePoll(sessionId, { at = Date.now(), error = null } = {}) {
 export function stubStats(sessionId) {
   const entry = stubs.get(sessionId)
   if (!entry) return null
-  return { appended: entry.appended ?? 0, lastPoll: entry.lastPoll ?? null, lastPollError: entry.lastPollError ?? null }
+  return {
+    appended: entry.appended ?? 0,
+    frames: entry.frames ?? 0,
+    lastPoll: entry.lastPoll ?? null,
+    lastPollError: entry.lastPollError ?? null,
+  }
 }
 
 /** The live Session of a stub, or undefined. */

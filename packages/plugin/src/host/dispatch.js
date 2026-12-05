@@ -505,6 +505,64 @@ export async function dispatch(req, res, config, ctx) {
       return
     }
 
+    const remoteStreamMatch = new RegExp(`^${API_PREFIX}/remote/sessions/([^/]+)/stream$`).exec(pathname)
+    if (method === 'GET' && remoteStreamMatch) {
+      const id = decodeURIComponent(remoteStreamMatch[1])
+      const remote = await loadRemote()
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+      })
+      const send = (payload) => { try { res.write(`data: ${JSON.stringify(payload)}\n\n`) } catch {} }
+      send({ kind: 'ready' })
+      const offEvent = ctx.on('session/event', (session, event) => {
+        if (session.id !== id) return
+        const input = remote.normalizeEvent(event)
+        if (input) send({ kind: 'event', seq: event.seq, input })
+      })
+      const offFrame = ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+        if (agent.session.id === id) send({ kind: 'frame', frame })
+      }, { global: true })
+      const keepAlive = setInterval(() => send({ kind: 'ping' }), 15_000)
+      req.on('close', () => {
+        clearInterval(keepAlive)
+        offEvent?.()
+        offFrame?.()
+        try { res.end() } catch {}
+      })
+      return
+    }
+
+    const remoteFileMatch = new RegExp(`^${API_PREFIX}/remote/sessions/([^/]+)/file$`).exec(pathname)
+    if (method === 'GET' && remoteFileMatch) {
+      const remote = await loadRemote()
+      const file = await remote.readSessionFile(ctx, decodeURIComponent(remoteFileMatch[1]), requestPath(req).searchParams.get('path'))
+      res.writeHead(200, {
+        'content-type': file.contentType,
+        'content-length': file.bytes.length,
+        'cache-control': 'no-store',
+      })
+      res.end(file.bytes)
+      return
+    }
+
+    const deviceFileMatch = new RegExp(`^${API_PREFIX}/remote/devices/([^/]+)/file$`).exec(pathname)
+    if (method === 'GET' && deviceFileMatch) {
+      if (!local) return void unauthorized(res)
+      const params = requestPath(req).searchParams
+      const remote = await loadRemote()
+      const file = await remote.fetchDeviceFile(
+        decodeURIComponent(deviceFileMatch[1]),
+        params.get('session') ?? '',
+        params.get('path') ?? '',
+      )
+      res.writeHead(200, { 'content-type': file.contentType, 'content-length': file.bytes.length, 'cache-control': 'no-store' })
+      res.end(file.bytes)
+      return
+    }
+
     const promptMatch = new RegExp(`^${API_PREFIX}/remote/sessions/([^/]+)/prompt$`).exec(pathname)
     if (method === 'POST' && promptMatch) {
       const body = await readJson(req)
@@ -536,7 +594,7 @@ export async function dispatch(req, res, config, ctx) {
 
     sendError(res, 404, 'not-found', `No route for ${method} ${pathname}`)
   } catch (error) {
-    sendError(res, 500, 'bad-request', String(error?.message ?? error))
+    sendError(res, error?.status ?? 500, error?.code ?? 'bad-request', String(error?.message ?? error))
   }
 }
 

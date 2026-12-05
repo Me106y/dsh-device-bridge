@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { readFile, realpath, stat } from 'node:fs/promises'
+import { basename, extname, join, relative, isAbsolute } from 'node:path'
 import { API_PREFIX } from '../protocol.js'
 import { loadState } from './state.js'
 
@@ -15,6 +16,8 @@ import { loadState } from './state.js'
 
 const SURFACE_TYPES = new Set(['system/message', 'user/message', 'assistant/message', 'tool/result'])
 const LOG_TYPES = new Set(['turn/start', 'turn/end', 'step/start', 'step/end', 'tool/call'])
+
+export function normalizeEvent(event) { return toInput(event) }
 
 function toInput(event) {
   if (SURFACE_TYPES.has(event.type)) return [event.type, event.data, { surfaceOp: 'append' }]
@@ -124,6 +127,63 @@ export async function cancelLocal(ctx, id) {
   return controller.cancel({ sessionId: id })
 }
 
+const CONTENT_TYPES = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+  '.gif': 'image/gif', '.pdf': 'application/pdf', '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8', '.json': 'application/json; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8', '.html': 'text/html; charset=utf-8',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+}
+
+/** B side: bytes of one file inside a session's cwd. */
+export async function readSessionFile(ctx, id, requested) {
+  if (!requested || !isAbsolute(requested)) {
+    throw Object.assign(new Error('an absolute path is required'), { status: 400, code: 'bad-request' })
+  }
+  const snapshot = await ctx.sessionPersistence.stat(id)
+  if (!snapshot) throw Object.assign(new Error('session not found'), { status: 404, code: 'not-found' })
+  const cwd = snapshot.header.cwd
+  if (!cwd) throw Object.assign(new Error('session has no workspace'), { status: 400, code: 'bad-request' })
+  const [root, target] = await Promise.all([realpath(cwd), realpath(requested).catch(() => null)])
+  if (!target) throw Object.assign(new Error('file not found'), { status: 404, code: 'not-found' })
+  const inside = relative(root, target)
+  if (inside.startsWith('..') || isAbsolute(inside)) {
+    throw Object.assign(new Error('path escapes the session workspace'), { status: 403, code: 'path-denied' })
+  }
+  const info = await stat(target)
+  if (!info.isFile()) throw Object.assign(new Error('not a file'), { status: 400, code: 'bad-request' })
+  if (info.size > 25 * 1024 * 1024) throw Object.assign(new Error('file is too large for preview'), { status: 413, code: 'bad-request' })
+  const bytes = await readFile(target)
+  return { bytes, contentType: CONTENT_TYPES[extname(target).toLowerCase()] ?? 'application/octet-stream' }
+}
+
+/** A side: fetch one file's bytes from the peer. */
+export async function fetchDeviceFile(deviceId, sessionId, path) {
+  const device = deviceOf(loadState(), deviceId)
+  const raw = String(device.dns ?? '')
+  const origin = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
+  const url = `${origin.replace(/\/+$/, '')}${API_PREFIX}/remote/sessions/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}`
+  const response = await fetch(url, {
+    headers: {
+      ...(device.token ? { authorization: `Bearer ${device.token}` } : {}),
+    },
+    signal: AbortSignal.timeout(30_000),
+  })
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}))
+    throw Object.assign(new Error(payload?.error?.message ?? `device answered ${response.status}`), {
+      status: response.status,
+      code: payload?.error?.code ?? 'bad-request',
+    })
+  }
+  return {
+    bytes: Buffer.from(await response.arrayBuffer()),
+    contentType: response.headers.get('content-type') ?? 'application/octet-stream',
+  }
+}
+
 /** A side: ask the peer for its stored sessions. */
 export async function listDeviceSessions(deviceId) {
   const device = deviceOf(loadState(), deviceId)
@@ -134,7 +194,7 @@ export async function listDeviceSessions(deviceId) {
   }
 }
 
-/** Per-mirror polling state; M1b refreshes history instead of streaming. */
+/** Live mirror state: last remote seq and the stream controller. */
 const MIRRORS = Symbol.for('dsh-device-bridge.mirrors')
 const mirrors = (globalThis[MIRRORS] ??= new Map())
 
@@ -152,37 +212,114 @@ async function cancelRemote(target) {
   })
 }
 
-function startPolling(ctx, localSessionId, target, fromSeq) {
-  if (mirrors.has(localSessionId)) return
-  const state = { lastSeq: fromSeq, timer: null, stopped: false }
-  mirrors.set(localSessionId, state)
-  state.timer = setInterval(async () => {
-    if (state.stopped) return
-    try {
-      const url = `${API_PREFIX}/remote/sessions/${encodeURIComponent(target.remoteSessionId)}/history`
-      const history = await deviceFetch(target.device, url)
-      const entries = Array.isArray(history.entries) ? history.entries : []
-      const fresh = entries.filter((entry) => (entry.seq ?? -1) > state.lastSeq)
-      const mirrorUrl = new URL('./mirror.js', import.meta.url)
-      mirrorUrl.searchParams.set('t', String(Date.now()))
-      const mirror = await import(mirrorUrl.href)
-      if (fresh.length === 0) {
-        mirror.notePoll(localSessionId)
-        return
-      }
-      mirror.appendStubEvents(localSessionId, fresh.map((entry) => entry.input))
-      state.lastSeq = fresh[fresh.length - 1].seq
-      mirror.notePoll(localSessionId)
-    } catch (error) {
+async function mirrorModule() {
+  const url = new URL('./mirror.js', import.meta.url)
+  url.searchParams.set('t', String(Date.now()))
+  return import(url.href)
+}
+
+/** Fetch history once and append everything newer than the recorded seq. */
+async function catchUp(state) {
+  const history = await deviceFetch(
+    state.target.device,
+    `${API_PREFIX}/remote/sessions/${encodeURIComponent(state.target.remoteSessionId)}/history`,
+  )
+  const entries = Array.isArray(history.entries) ? history.entries : []
+  const fresh = entries.filter((entry) => (entry.seq ?? -1) > state.lastSeq)
+  if (fresh.length === 0) return
+  const mirror = await mirrorModule()
+  mirror.appendStubEvents(state.localSessionId, fresh.map((entry) => entry.input))
+  state.lastSeq = fresh[fresh.length - 1].seq
+}
+
+async function handleStreamMessage(ctx, state, message) {
+  if (message?.kind === 'event') {
+    if ((message.seq ?? -1) <= state.lastSeq) return
+    const mirror = await mirrorModule()
+    mirror.appendStubEvents(state.localSessionId, [message.input])
+    state.lastSeq = message.seq
+    mirror.notePoll(state.localSessionId)
+    return
+  }
+  if (message?.kind === 'frame') {
+    const frame = message.frame
+    if (!frame) return
+    const mirror = await mirrorModule()
+    // The durable settlement seq belongs to the remote log, so let the native
+    // fold retire the transient rows and publish the mirrored event instead.
+    const mapped = frame.type === 'end' ? { ...frame, outcome: { kind: 'abandoned' } } : frame
+    await mirror.emitStreamFrame(ctx, state.localSessionId, mapped)
+  }
+}
+
+async function consumeStream(ctx, state) {
+  const device = state.target.device
+  const raw = String(device.dns ?? '')
+  const origin = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
+  const url = `${origin.replace(/\/+$/, '')}${API_PREFIX}/remote/sessions/${encodeURIComponent(state.target.remoteSessionId)}/stream`
+  const response = await fetch(url, {
+    headers: {
+      accept: 'text/event-stream',
+      ...(device.token ? { authorization: `Bearer ${device.token}` } : {}),
+    },
+    signal: state.controller.signal,
+  })
+  if (!response.ok || !response.body) throw new Error(`stream answered ${response.status}`)
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) return
+    buffer += decoder.decode(value, { stream: true })
+    let cut
+    while ((cut = buffer.indexOf('\n\n')) >= 0) {
+      const block = buffer.slice(0, cut)
+      buffer = buffer.slice(cut + 2)
+      const line = block.split('\n').find((item) => item.startsWith('data: '))
+      if (!line) continue
       try {
-        const mirrorUrl = new URL('./mirror.js', import.meta.url)
-        mirrorUrl.searchParams.set('t', String(Date.now()))
-        const mirror = await import(mirrorUrl.href)
-        mirror.notePoll(localSessionId, { error: String(error?.message ?? error) })
-      } catch {}
+        await handleStreamMessage(ctx, state, JSON.parse(line.slice(6)))
+      } catch (error) {
+        const mirror = await mirrorModule()
+        mirror.notePoll(state.localSessionId, { error: String(error?.message ?? error) })
+      }
     }
-  }, 1500)
-  state.timer.unref?.()
+  }
+}
+
+/** Stream a remote session into the mirror; reconnect with catch-up on failure. */
+function startStream(ctx, localSessionId, target, fromSeq) {
+  if (mirrors.has(localSessionId)) return
+  const state = {
+    localSessionId,
+    target,
+    lastSeq: fromSeq,
+    stopped: false,
+    controller: new AbortController(),
+    attempts: 0,
+  }
+  mirrors.set(localSessionId, state)
+  const loop = async () => {
+    while (!state.stopped) {
+      try {
+        await catchUp(state)
+        await consumeStream(ctx, state)
+        state.attempts = 0
+      } catch (error) {
+        if (state.stopped) break
+        try {
+          const mirror = await mirrorModule()
+          mirror.notePoll(localSessionId, { error: String(error?.message ?? error) })
+        } catch {}
+      }
+      if (state.stopped) break
+      state.attempts += 1
+      const delay = Math.min(1000 * 2 ** state.attempts, 15_000)
+      await new Promise((resolve) => setTimeout(resolve, delay))
+    }
+  }
+  void loop()
 }
 
 function placeholderCwd(deviceId, sessionId) {
@@ -225,7 +362,7 @@ export async function createMirror(ctx, deviceId, remoteSessionId) {
     prompt: (text, mode) => promptRemote(target, text, mode).catch(() => {}),
     cancel: () => cancelRemote(target).catch(() => {}),
   })
-  startPolling(ctx, created.sessionId, target, lastSeq)
+  startStream(ctx, created.sessionId, target, lastSeq)
 
   const title = `${device.name || device.id} · ${basename(history.header?.cwd ?? '') || remoteSessionId.slice(0, 8)}`
   return {
