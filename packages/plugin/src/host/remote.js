@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { API_PREFIX } from '../protocol.js'
@@ -41,17 +41,18 @@ export async function readStoredHistory(ctx, id) {
   const handle = await ctx.sessionPersistence.open(id, 'read')
   try {
     const { events } = await handle.read(0)
-    const inputs = []
+    const entries = []
     for (const event of events) {
       const input = toInput(event)
-      if (input) inputs.push(input)
+      if (input) entries.push({ seq: event.seq, input })
     }
     return {
       id,
       header: { cwd: snapshot.header.cwd ?? null },
       total: events.length,
       types: [...new Set(events.map((event) => event.type))],
-      inputs,
+      entries,
+      inputs: entries.map((entry) => entry.input),
     }
   } finally {
     await handle.close?.()
@@ -99,6 +100,30 @@ async function deviceFetch(device, path, init = {}) {
   return payload
 }
 
+/** B side: admit one prompt through the ordinary Session controller (resumes cold sessions). */
+export async function promptLocal(ctx, id, text, mode = 'queue') {
+  const controller = ctx.get?.('sessionController')
+  if (!controller?.prompt) {
+    throw Object.assign(new Error('session controller is unavailable on this host'), { status: 501, code: 'bad-request' })
+  }
+  await controller.prompt({
+    requestId: randomUUID(),
+    sessionId: id,
+    mode: mode === 'steer' ? 'steer' : 'queue',
+    content: [{ type: 'text', text }],
+  }, new AbortController().signal)
+  return { accepted: true }
+}
+
+/** B side: cancel the active turn without dropping queued input. */
+export async function cancelLocal(ctx, id) {
+  const controller = ctx.get?.('sessionController')
+  if (!controller?.cancel) {
+    throw Object.assign(new Error('session controller is unavailable on this host'), { status: 501, code: 'bad-request' })
+  }
+  return controller.cancel({ sessionId: id })
+}
+
 /** A side: ask the peer for its stored sessions. */
 export async function listDeviceSessions(deviceId) {
   const device = deviceOf(loadState(), deviceId)
@@ -107,6 +132,57 @@ export async function listDeviceSessions(deviceId) {
     device: { id: device.id, name: device.name, dns: device.dns },
     sessions: Array.isArray(payload.sessions) ? payload.sessions : [],
   }
+}
+
+/** Per-mirror polling state; M1b refreshes history instead of streaming. */
+const MIRRORS = Symbol.for('dsh-device-bridge.mirrors')
+const mirrors = (globalThis[MIRRORS] ??= new Map())
+
+async function promptRemote(target, text, mode) {
+  return deviceFetch(target.device, `${API_PREFIX}/remote/sessions/${encodeURIComponent(target.remoteSessionId)}/prompt`, {
+    method: 'POST',
+    body: JSON.stringify({ text, mode }),
+  })
+}
+
+async function cancelRemote(target) {
+  return deviceFetch(target.device, `${API_PREFIX}/remote/sessions/${encodeURIComponent(target.remoteSessionId)}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
+function startPolling(ctx, localSessionId, target, fromSeq) {
+  if (mirrors.has(localSessionId)) return
+  const state = { lastSeq: fromSeq, timer: null, stopped: false }
+  mirrors.set(localSessionId, state)
+  state.timer = setInterval(async () => {
+    if (state.stopped) return
+    try {
+      const url = `${API_PREFIX}/remote/sessions/${encodeURIComponent(target.remoteSessionId)}/history`
+      const history = await deviceFetch(target.device, url)
+      const entries = Array.isArray(history.entries) ? history.entries : []
+      const fresh = entries.filter((entry) => (entry.seq ?? -1) > state.lastSeq)
+      const mirrorUrl = new URL('./mirror.js', import.meta.url)
+      mirrorUrl.searchParams.set('t', String(Date.now()))
+      const mirror = await import(mirrorUrl.href)
+      if (fresh.length === 0) {
+        mirror.notePoll(localSessionId)
+        return
+      }
+      mirror.appendStubEvents(localSessionId, fresh.map((entry) => entry.input))
+      state.lastSeq = fresh[fresh.length - 1].seq
+      mirror.notePoll(localSessionId)
+    } catch (error) {
+      try {
+        const mirrorUrl = new URL('./mirror.js', import.meta.url)
+        mirrorUrl.searchParams.set('t', String(Date.now()))
+        const mirror = await import(mirrorUrl.href)
+        mirror.notePoll(localSessionId, { error: String(error?.message ?? error) })
+      } catch {}
+    }
+  }, 1500)
+  state.timer.unref?.()
 }
 
 function placeholderCwd(deviceId, sessionId) {
@@ -139,12 +215,24 @@ export async function createMirror(ctx, deviceId, remoteSessionId) {
     mirror.disposeStub(created.sessionId)
     throw error
   }
+  const entries = Array.isArray(history.entries)
+    ? history.entries
+    : (history.inputs ?? []).map((input, index) => ({ seq: index, input }))
+  const lastSeq = entries.reduce((max, entry) => Math.max(max, entry.seq ?? 0), -1)
+
+  const target = { device, remoteSessionId }
+  mirror.setStubHooks(created.sessionId, {
+    prompt: (text, mode) => promptRemote(target, text, mode).catch(() => {}),
+    cancel: () => cancelRemote(target).catch(() => {}),
+  })
+  startPolling(ctx, created.sessionId, target, lastSeq)
+
   const title = `${device.name || device.id} · ${basename(history.header?.cwd ?? '') || remoteSessionId.slice(0, 8)}`
   return {
     sessionId: created.sessionId,
     device: { id: device.id, name: device.name },
     remoteSessionId,
-    events: history.inputs.length,
+    events: entries.length,
     title,
   }
 }

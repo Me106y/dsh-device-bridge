@@ -64,6 +64,12 @@ async function loadModules() {
 const REGISTRY = Symbol.for('dsh-device-bridge.stubs')
 const stubs = (globalThis[REGISTRY] ??= new Map())
 
+function textOf(message) {
+  const blocks = message?.content
+  if (!Array.isArray(blocks)) return ''
+  return blocks.filter((block) => block?.type === 'text').map((block) => block.text).join('\n').trim()
+}
+
 function makeStub(ctx, session, createScope) {
   const inbox = {
     nextTurn: [],
@@ -83,12 +89,23 @@ function makeStub(ctx, session, createScope) {
     model: { current: () => undefined, select() {} },
     inbox,
     ctx: ctx,
-    cancel() {},
+    hooks: null,
+    cancel() { this.hooks?.cancel?.() },
     whenIdle: async () => {},
     runMaintenance: (task) => task(new AbortController().signal),
-    send() {},
-    followup() {},
-    steer() {},
+    send(message, target, wakeup) {
+      if (!wakeup) return
+      const text = textOf(message)
+      if (text) this.hooks?.prompt?.(text, target === 'next-step' ? 'steer' : 'queue')
+    },
+    followup(message) {
+      const text = textOf(message)
+      if (text) this.hooks?.prompt?.(text, 'queue')
+    },
+    steer(message) {
+      const text = textOf(message)
+      if (text) this.hooks?.prompt?.(text, 'steer')
+    },
     inject() {},
   }
   stub.ctx = createScope(ctx, stub).ctx
@@ -192,11 +209,42 @@ export async function streamDemo(ctx, sessionId, text = '你好，来自另一�
   return { sessionId, frames: chunks.length + 2, seq }
 }
 
+/** Test hook: route text through the stub's followup (as the chat surface would). */
+export async function sayToStub(ctx, sessionId, text) {
+  const entry = stubs.get(sessionId)
+  if (!entry) throw new Error('unknown stub session')
+  const { createUserMessage } = await loadModules()
+  entry.stub.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+}
+
+/** Attach remote-side behavior to a stub (prompt/cancel forwarding). */
+export function setStubHooks(sessionId, hooks) {
+  const entry = stubs.get(sessionId)
+  if (entry) entry.stub.hooks = hooks
+}
+
 /** Append already-normalized event inputs to a stub session (M1 mirroring). */
 export function appendStubEvents(sessionId, inputs) {
   const entry = stubs.get(sessionId)
   if (!entry) throw new Error('unknown stub session')
-  return entry.session.append(inputs)
+  const appended = entry.session.append(inputs)
+  entry.appended = (entry.appended ?? 0) + appended.length
+  return appended
+}
+
+/** Record one polling attempt for the debug endpoint. */
+export function notePoll(sessionId, { at = Date.now(), error = null } = {}) {
+  const entry = stubs.get(sessionId)
+  if (!entry) return
+  entry.lastPoll = at
+  entry.lastPollError = error
+}
+
+/** Debug view of one stub: how much was appended and the last poll result. */
+export function stubStats(sessionId) {
+  const entry = stubs.get(sessionId)
+  if (!entry) return null
+  return { appended: entry.appended ?? 0, lastPoll: entry.lastPoll ?? null, lastPollError: entry.lastPollError ?? null }
 }
 
 /** The live Session of a stub, or undefined. */

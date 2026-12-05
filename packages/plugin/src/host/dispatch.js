@@ -435,6 +435,26 @@ export async function dispatch(req, res, config, ctx) {
       return
     }
 
+    const sayMatch = new RegExp(`^${ROUTE_PREFIX}/probe/mirror/([^/]+)/say$`).exec(pathname)
+    if (method === 'POST' && sayMatch) {
+      if (!local) return void unauthorized(res)
+      const body = await readJson(req)
+      const mirror = await loadMirror()
+      await mirror.sayToStub(ctx, decodeURIComponent(sayMatch[1]), String(body.text ?? ''))
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
+    const stateMatch = new RegExp(`^${ROUTE_PREFIX}/probe/mirror/([^/]+)/state$`).exec(pathname)
+    if (method === 'GET' && stateMatch) {
+      if (!local) return void unauthorized(res)
+      const id = decodeURIComponent(stateMatch[1])
+      const mirror = await loadMirror()
+      const snapshot = await ctx.sessionPersistence.stat(id)
+      sendJson(res, 200, { id, events: snapshot?.eventCount ?? null, stats: mirror.stubStats(id) })
+      return
+    }
+
     const disposeMatch = new RegExp(`^${ROUTE_PREFIX}/probe/mirror/([^/]+)$`).exec(pathname)
     if (method === 'DELETE' && disposeMatch) {
       if (!local) return void unauthorized(res)
@@ -482,6 +502,25 @@ export async function dispatch(req, res, config, ctx) {
       if (!local) return void unauthorized(res)
       const remote = await loadRemote()
       sendJson(res, 200, await remote.listDeviceSessions(decodeURIComponent(peerSessionsMatch[1])))
+      return
+    }
+
+    const promptMatch = new RegExp(`^${API_PREFIX}/remote/sessions/([^/]+)/prompt$`).exec(pathname)
+    if (method === 'POST' && promptMatch) {
+      const body = await readJson(req)
+      if (!body.text || !String(body.text).trim()) {
+        sendError(res, 400, 'bad-request', 'text is required.')
+        return
+      }
+      const remote = await loadRemote()
+      sendJson(res, 200, await remote.promptLocal(ctx, decodeURIComponent(promptMatch[1]), String(body.text), body.mode))
+      return
+    }
+
+    const cancelMatch = new RegExp(`^${API_PREFIX}/remote/sessions/([^/]+)/cancel$`).exec(pathname)
+    if (method === 'POST' && cancelMatch) {
+      const remote = await loadRemote()
+      sendJson(res, 200, await remote.cancelLocal(ctx, decodeURIComponent(cancelMatch[1])))
       return
     }
 
