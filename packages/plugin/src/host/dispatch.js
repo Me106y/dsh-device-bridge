@@ -367,6 +367,40 @@ export async function dispatch(req, res, config, ctx) {
 
     if (method === 'POST' && pathname === PATHS.pairRequest) {
       const body = await readJson(req)
+      if (body.auto === true) {
+        if (state.attach?.enabled === false) {
+          sendError(res, 403, 'forbidden', 'Attach is disabled on this device.')
+          return
+        }
+        let mine = null
+        try {
+          const info = await tailscaleInfo()
+          mine = accountHash(info.self.login)
+        } catch { mine = null }
+        if (!mine || body.accountHash !== mine) {
+          sendError(res, 403, 'forbidden', 'The requesting device is not on the same account.')
+          return
+        }
+        const token = randomBytes(32).toString('base64url')
+        updateState((next) => {
+          next.devices = next.devices ?? {}
+          next.devices[body.deviceId] = {
+            id: body.deviceId,
+            name: body.name || body.deviceId,
+            publicKey: body.publicKey,
+            token,
+            pairedAt: Date.now(),
+            lastSeen: Date.now(),
+          }
+          return next
+        })
+        sendJson(res, 200, {
+          ok: true,
+          device: { id: state.deviceId, name: deviceName(config) },
+          token,
+        })
+        return
+      }
       const current = loadState().pairing
       if (!current || current.code !== body.code || current.expiresAt < Date.now()) {
         sendError(res, 403, 'bad-request', 'Pairing code is invalid or expired.')
@@ -608,6 +642,59 @@ export async function dispatch(req, res, config, ctx) {
     if (method === 'POST' && cancelMatch) {
       const remote = await loadRemote()
       sendJson(res, 200, await remote.cancelLocal(ctx, decodeURIComponent(cancelMatch[1])))
+      return
+    }
+
+    const attachMatch = new RegExp(`^${API_PREFIX}/devices/([^/]+)/attach$`).exec(pathname)
+    if (method === 'POST' && attachMatch) {
+      if (!local) return void unauthorized(res)
+      const id = decodeURIComponent(attachMatch[1])
+      const device = state.devices?.[id]
+      if (!device?.dns) { sendError(res, 404, 'not-found', 'Unknown device.'); return }
+      const raw = String(device.dns)
+      const origin = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
+      let accountHashValue = null
+      try {
+        const info = await tailscaleInfo()
+        accountHashValue = accountHash(info.self.login)
+      } catch { accountHashValue = null }
+      let response
+      try {
+        response = await fetch(`${origin.replace(/\/+$/, '')}${PATHS.pairRequest}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            auto: true,
+            deviceId: state.deviceId,
+            name: deviceName(config),
+            publicKey: state.publicKey,
+            accountHash: accountHashValue,
+          }),
+          signal: AbortSignal.timeout(8_000),
+        })
+      } catch (error) {
+        sendError(res, 502, 'offline', `cannot reach ${device.name || id}: ${String(error?.message ?? error)}`)
+        return
+      }
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        sendError(res, response.status, payload?.error?.code ?? 'bad-request', payload?.error?.message ?? `HTTP ${response.status}`)
+        return
+      }
+      updateState((next) => {
+        next.devices = next.devices ?? {}
+        next.devices[id] = {
+          ...(next.devices[id] ?? {}),
+          id,
+          name: next.devices[id]?.name ?? device.name,
+          dns: origin,
+          token: payload.token,
+          pairedAt: Date.now(),
+          lastSeen: Date.now(),
+        }
+        return next
+      })
+      sendJson(res, 200, { device: payload.device })
       return
     }
 
