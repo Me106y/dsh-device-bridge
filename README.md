@@ -58,6 +58,8 @@ restart before new JavaScript is loaded.
   makes proxied requests look like loopback.
 - Real two-device: the Mac discovers `rog` (Linux, same tailnet account) automatically and pairs
   through `https://rog.tailc92fe1.ts.net`; both sides list the peer afterwards.
+- Approval forwarding is implemented with a fail-closed 180s timeout; the real
+  end-to-end UI path is **not yet verified** (needs an `ask`-policy turn).
 - Known gap: the bridge listener uses an ephemeral port, so a DSH restart leaves the existing
   `tailscale serve` target stale until **Run serve** is pressed again.
 

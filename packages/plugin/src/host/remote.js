@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
-import { readFile, realpath, stat } from 'node:fs/promises'
-import { basename, extname, join, relative, isAbsolute } from 'node:path'
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, extname, join, relative, sep, isAbsolute } from 'node:path'
 import { API_PREFIX } from '../protocol.js'
 import { loadState } from './state.js'
 
@@ -16,6 +16,58 @@ import { loadState } from './state.js'
 
 const SURFACE_TYPES = new Set(['system/message', 'user/message', 'assistant/message', 'tool/result'])
 const LOG_TYPES = new Set(['turn/start', 'turn/end', 'step/start', 'step/end', 'tool/call'])
+
+/** Recursively replace one string prefix in JSON-like event data. */
+export function rewriteValue(value, from, to) {
+  if (!from || from === to) return value
+  if (typeof value === 'string') return value.split(from).join(to)
+  if (Array.isArray(value)) return value.map((item) => rewriteValue(item, from, to))
+  if (value && typeof value === 'object') {
+    const out = {}
+    for (const [key, item] of Object.entries(value)) out[key] = rewriteValue(item, from, to)
+    return out
+  }
+  return value
+}
+
+/** File paths referenced by event data, restricted to one root. */
+export function filePathsIn(value, root, out = new Set()) {
+  if (typeof value === 'string') {
+    if (root && value.startsWith(`${root}/`) && !value.includes('\n')) out.add(value)
+    return out
+  }
+  if (Array.isArray(value)) { for (const item of value) filePathsIn(item, root, out); return out }
+  if (value && typeof value === 'object') { for (const item of Object.values(value)) filePathsIn(item, root, out) }
+  return out
+}
+
+function prepareInput(input, mapping) {
+  if (!mapping?.from || !mapping?.to) return input
+  const [type, data, opts] = input
+  return opts
+    ? [type, rewriteValue(data, mapping.from, mapping.to), rewriteValue(opts, mapping.from, mapping.to)]
+    : [type, rewriteValue(data, mapping.from, mapping.to)]
+}
+
+/** Copy referenced remote files into the placeholder workspace (best effort). */
+function prefetchFiles(device, remoteSessionId, mapping, paths) {
+  if (!mapping?.from || !mapping?.to || paths.length === 0) return
+  void (async () => {
+    for (const path of [...paths].slice(0, 8)) {
+      try {
+        const { bytes } = await fetchDeviceFile(device.id, remoteSessionId, path)
+        const rel = path.slice(mapping.from.length).replace(/^[\\/]+/, '')
+        if (rel.split(/[\\/]/).includes('..')) continue
+        const dest = join(mapping.to, rel)
+        if (!dest.startsWith(`${mapping.to}${sep}`)) continue
+        await mkdir(dirname(dest), { recursive: true })
+        await writeFile(dest, bytes)
+      } catch {
+        // A missing or oversized file only loses the preview, not the mirror.
+      }
+    }
+  })()
+}
 
 export function normalizeEvent(event) { return toInput(event) }
 
@@ -264,6 +316,19 @@ async function postApproval(device, id, decision) {
   })
 }
 
+/** Test/debug: download one file into a mirror placeholder and report where it landed. */
+export async function downloadForMirror(localSessionId, path) {
+  const state = mirrors.get(localSessionId)
+  if (!state?.mapping?.from) throw Object.assign(new Error('unknown mirror'), { status: 404, code: 'not-found' })
+  const { bytes } = await fetchDeviceFile(state.target.device.id, state.target.remoteSessionId, path)
+  const rel = path.slice(state.mapping.from.length).replace(/^[\\/]+/, '')
+  if (rel.split(/[\\/]/).includes('..')) throw Object.assign(new Error('path escapes'), { status: 403, code: 'path-denied' })
+  const dest = join(state.mapping.to, rel)
+  await mkdir(dirname(dest), { recursive: true })
+  await writeFile(dest, bytes)
+  return { dest, bytes: bytes.length }
+}
+
 /** A side: show a remote approval in the native surface and return the answer. */
 async function handleApproval(ctx, state, message) {
   const mirror = await mirrorModule()
@@ -331,7 +396,10 @@ async function handleStreamMessage(ctx, state, message) {
   if (message?.kind === 'event') {
     if ((message.seq ?? -1) <= state.lastSeq) return
     const mirror = await mirrorModule()
-    mirror.appendStubEvents(state.localSessionId, [message.input])
+    const input = prepareInput(message.input, state.mapping)
+    mirror.appendStubEvents(state.localSessionId, [input])
+    const paths = filePathsIn(input, state.mapping?.from)
+    prefetchFiles(state.target.device, state.target.remoteSessionId, state.mapping, paths)
     state.lastSeq = message.seq
     mirror.notePoll(state.localSessionId)
     return
@@ -388,7 +456,7 @@ async function consumeStream(ctx, state) {
 }
 
 /** Stream a remote session into the mirror; reconnect with catch-up on failure. */
-function startStream(ctx, localSessionId, target, fromSeq) {
+function startStream(ctx, localSessionId, target, fromSeq, mapping) {
   if (mirrors.has(localSessionId)) return
   const state = {
     localSessionId,
@@ -397,6 +465,7 @@ function startStream(ctx, localSessionId, target, fromSeq) {
     stopped: false,
     controller: new AbortController(),
     attempts: 0,
+    mapping,
   }
   mirrors.set(localSessionId, state)
   const loop = async () => {
@@ -445,30 +514,35 @@ export async function createMirror(ctx, deviceId, remoteSessionId) {
   const created = await mirror.createStubSession(ctx, {
     cwd: placeholderCwd(deviceId, remoteSessionId),
   })
-  try {
-    mirror.appendStubEvents(created.sessionId, history.inputs)
-  } catch (error) {
-    mirror.disposeStub(created.sessionId)
-    throw error
-  }
   const entries = Array.isArray(history.entries)
     ? history.entries
     : (history.inputs ?? []).map((input, index) => ({ seq: index, input }))
   const lastSeq = entries.reduce((max, entry) => Math.max(max, entry.seq ?? 0), -1)
+  const mapping = { from: history.header?.cwd ?? null, to: created.cwd }
+  const rewritten = entries.map((entry) => ({ seq: entry.seq, input: prepareInput(entry.input, mapping) }))
+  try {
+    mirror.appendStubEvents(created.sessionId, rewritten.map((entry) => entry.input))
+    const paths = new Set()
+    for (const entry of rewritten) filePathsIn(entry.input, mapping.from, paths)
+    prefetchFiles(device, remoteSessionId, mapping, paths)
+  } catch (error) {
+    mirror.disposeStub(created.sessionId)
+    throw error
+  }
 
   const target = { device, remoteSessionId }
   mirror.setStubHooks(created.sessionId, {
     prompt: (text, mode) => promptRemote(target, text, mode).catch(() => {}),
     cancel: () => cancelRemote(target).catch(() => {}),
   })
-  startStream(ctx, created.sessionId, target, lastSeq)
+  startStream(ctx, created.sessionId, target, lastSeq, mapping)
 
   const title = `${device.name || device.id} · ${basename(history.header?.cwd ?? '') || remoteSessionId.slice(0, 8)}`
   return {
     sessionId: created.sessionId,
     device: { id: device.id, name: device.name },
     remoteSessionId,
-    events: entries.length,
+    events: rewritten.length,
     title,
   }
 }
