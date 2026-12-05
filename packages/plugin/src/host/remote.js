@@ -77,16 +77,62 @@ function toInput(event) {
   return null
 }
 
-/** B side: the stored sessions this device can offer, newest metadata first when known. */
-export async function listStoredSessions(ctx, { limit = 50 } = {}) {
+/** Latest `session/title` text in the first few hundred events, if any. */
+async function titleOf(ctx, id) {
+  try {
+    const handle = await ctx.sessionPersistence.open(id, 'read')
+    try {
+      const { events } = await handle.read(0, 400)
+      let title = null
+      for (const event of events) if (event.type === 'session/title') title = event.data.title
+      return title
+    } finally {
+      await handle.close?.()
+    }
+  } catch {
+    return null
+  }
+}
+
+/** B side: unique workspaces (session directories) this device can offer. */
+export async function listStoredWorkspaces(ctx) {
   const snapshots = await ctx.sessionPersistence.list()
-  return snapshots.slice(0, limit).map((snapshot) => ({
+  const counts = new Map()
+  for (const snapshot of snapshots) {
+    const cwd = snapshot.header.cwd
+    if (!cwd) continue
+    counts.set(cwd, (counts.get(cwd) ?? 0) + 1)
+  }
+  return [...counts.entries()]
+    .map(([cwd, count]) => ({ cwd, name: basename(cwd) || cwd, count }))
+    .sort((a, b) => b.count - a.count)
+}
+
+/** B side: the stored sessions this device can offer, optionally one workspace. */
+export async function listStoredSessions(ctx, { limit = 30, cwd = null } = {}) {
+  const snapshots = await ctx.sessionPersistence.list()
+  const filtered = snapshots
+    .filter((snapshot) => !cwd || snapshot.header.cwd === cwd)
+    .sort((a, b) => (b.header.createdAt ?? 0) - (a.header.createdAt ?? 0))
+    .slice(0, limit)
+  return Promise.all(filtered.map(async (snapshot) => ({
     id: snapshot.header.id,
     cwd: snapshot.header.cwd ?? null,
+    title: await titleOf(ctx, snapshot.header.id),
     eventCount: snapshot.eventCount ?? null,
     createdAt: snapshot.header.createdAt ?? null,
     active: Boolean(ctx.sessions.get(snapshot.header.id)),
-  }))
+  })))
+}
+
+/** B side: create a blank session in one workspace through the Session controller. */
+export async function createStoredSession(ctx, cwd) {
+  const controller = ctx.get?.('sessionController')
+  if (!controller?.create) {
+    throw Object.assign(new Error('session controller is unavailable on this host'), { status: 501, code: 'bad-request' })
+  }
+  const created = await controller.create({ cwd })
+  return { sessionId: created.sessionId }
 }
 
 /** B side: normalize one stored session's log into payloads A can re-append. */
@@ -236,10 +282,21 @@ export async function fetchDeviceFile(deviceId, sessionId, path) {
   }
 }
 
-/** A side: ask the peer for its stored sessions. */
-export async function listDeviceSessions(deviceId) {
+/** A side: ask the peer for its stored workspaces. */
+export async function listDeviceWorkspaces(deviceId) {
   const device = deviceOf(loadState(), deviceId)
-  const payload = await deviceFetch(device, `${API_PREFIX}/remote/sessions`)
+  const payload = await deviceFetch(device, `${API_PREFIX}/remote/workspaces`)
+  return {
+    device: { id: device.id, name: device.name, dns: device.dns },
+    workspaces: Array.isArray(payload.workspaces) ? payload.workspaces : [],
+  }
+}
+
+/** A side: ask the peer for its stored sessions, optionally one workspace. */
+export async function listDeviceSessions(deviceId, cwd = null) {
+  const device = deviceOf(loadState(), deviceId)
+  const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''
+  const payload = await deviceFetch(device, `${API_PREFIX}/remote/sessions${query}`)
   return {
     device: { id: device.id, name: device.name, dns: device.dns },
     sessions: Array.isArray(payload.sessions) ? payload.sessions : [],
@@ -520,14 +577,26 @@ function placeholderCwd(deviceId, sessionId) {
 }
 
 /** A side: copy the peer's history into a local stub session and return its id. */
-export async function createMirror(ctx, deviceId, remoteSessionId) {
+export async function createMirror(ctx, deviceId, remoteSessionId, options = {}) {
   const device = deviceOf(loadState(), deviceId)
+  let targetSessionId = remoteSessionId
+  if (!targetSessionId && options.create && options.cwd) {
+    const created = await deviceFetch(device, `${API_PREFIX}/remote/sessions`, {
+      method: 'POST',
+      body: JSON.stringify({ cwd: options.cwd }),
+    })
+    targetSessionId = created.sessionId
+  }
+  if (!targetSessionId) {
+    throw Object.assign(new Error('sessionId or cwd is required'), { status: 400, code: 'bad-request' })
+  }
+  remoteSessionId = targetSessionId
   const history = await deviceFetch(
     device,
     `${API_PREFIX}/remote/sessions/${encodeURIComponent(remoteSessionId)}/history`,
   )
-  if (!Array.isArray(history.inputs) || history.inputs.length === 0) {
-    throw Object.assign(new Error('the remote session has no renderable history'), { status: 400, code: 'bad-request' })
+  if (!Array.isArray(history.inputs)) {
+    throw Object.assign(new Error('the remote session history is malformed'), { status: 400, code: 'bad-request' })
   }
   const mirrorUrl = new URL('./mirror.js', import.meta.url)
   mirrorUrl.searchParams.set('t', String(Date.now()))

@@ -96,42 +96,72 @@ window.__ModuleLoader__.load({
     }
 
     function SessionPicker({ device, onOpen }) {
-      const [state, setState] = React.useState({ loading: true, sessions: [], error: null })
-      const [selected, setSelected] = React.useState('')
+      const [state, setState] = React.useState({ workspaces: [], cwd: '', sessions: [], loading: true, error: null })
+      const [session, setSession] = React.useState('__new__')
 
-      const load = React.useCallback(async () => {
-        setState({ loading: true, sessions: [], error: null })
-        try {
-          const response = await fetch(`${API}/remote/devices/${encodeURIComponent(device.id)}/sessions`)
-          const body = await response.json()
-          if (!response.ok) throw new Error(body?.error?.message || `HTTP ${response.status}`)
-          setState({ loading: false, sessions: body.sessions ?? [], error: null })
-        } catch (error) {
-          setState({ loading: false, sessions: [], error: String(error?.message ?? error) })
-        }
+      React.useEffect(() => {
+        let alive = true
+        ;(async () => {
+          try {
+            const response = await fetch(`${API}/remote/devices/${encodeURIComponent(device.id)}/workspaces`)
+            const body = await response.json()
+            if (!response.ok) throw new Error(body?.error?.message || `HTTP ${response.status}`)
+            const workspaces = body.workspaces ?? []
+            if (!alive) return
+            setState({ workspaces, cwd: workspaces[0]?.cwd ?? '', sessions: [], loading: Boolean(workspaces[0]), error: null })
+          } catch (error) {
+            if (alive) setState({ workspaces: [], cwd: '', sessions: [], loading: false, error: String(error?.message ?? error) })
+          }
+        })()
+        return () => { alive = false }
       }, [device.id])
 
-      React.useEffect(() => { void load() }, [load])
+      React.useEffect(() => {
+        if (!state.cwd) return undefined
+        let alive = true
+        setState((prev) => ({ ...prev, loading: true }))
+        ;(async () => {
+          try {
+            const response = await fetch(`${API}/remote/devices/${encodeURIComponent(device.id)}/sessions?cwd=${encodeURIComponent(state.cwd)}`)
+            const body = await response.json()
+            if (!response.ok) throw new Error(body?.error?.message || `HTTP ${response.status}`)
+            if (alive) setState((prev) => ({ ...prev, sessions: body.sessions ?? [], loading: false, error: null }))
+          } catch (error) {
+            if (alive) setState((prev) => ({ ...prev, sessions: [], loading: false, error: String(error?.message ?? error) }))
+          }
+        })()
+        return () => { alive = false }
+      }, [device.id, state.cwd])
 
-      if (state.loading) return h('div', { className: 'ddb-hint' }, t('正在读取会话…', 'Loading sessions…'))
-      if (state.error) return h('div', { className: 'ddb-hint' }, t('无法读取会话：', 'Unavailable: ') + state.error)
-      if (state.sessions.length === 0) return h('div', { className: 'ddb-hint' }, t('对方还没有可镜像的会话', 'No sessions to mirror yet'))
+      if (state.error) return h('div', { className: 'ddb-hint' }, t('无法读取：', 'Unavailable: ') + state.error)
+      if (state.workspaces.length === 0) return h('div', { className: 'ddb-hint' }, t('对方没有可用的工作区', 'No workspaces on the peer'))
 
+      const titleOf = (session) => session.title || t('未命名会话', 'Untitled session')
       return h('div', { className: 'ddb-device-actions' },
         h('select', {
           className: 'ddb-select',
-          value: selected,
-          onChange: (event) => setSelected(event.target.value),
+          value: state.cwd,
+          onChange: (event) => { setSession('__new__'); setState((prev) => ({ ...prev, cwd: event.target.value })) },
         },
-          h('option', { value: '' }, t('选择会话…', 'Select a session…')),
-          state.sessions.map((session) => h('option', { key: session.id, value: session.id },
-            `${(session.cwd || '').split('/').filter(Boolean).pop() || 'session'} · ${session.id.slice(0, 8)}${session.active ? ' •' : ''}`)),
+          state.workspaces.map((workspace) => h('option', { key: workspace.cwd, value: workspace.cwd },
+            `${workspace.name} · ${workspace.count}`)),
+        ),
+        h('select', {
+          className: 'ddb-select',
+          value: session,
+          onChange: (event) => setSession(event.target.value),
+        },
+          h('option', { value: '__new__' }, t('＋ 新会话', '+ New session')),
+          state.sessions.map((item) => h('option', { key: item.id, value: item.id },
+            `${titleOf(item)} · ${item.id.slice(0, 8)}${item.active ? ' •' : ''}`)),
         ),
         h('button', {
           className: 'ddb-btn primary',
-          disabled: !selected,
-          onClick: () => onOpen(device, selected),
-        }, t('在本地打开', 'Open here')),
+          disabled: state.loading || !state.cwd,
+          onClick: () => onOpen(device, session === '__new__'
+            ? { cwd: state.cwd, create: true }
+            : { sessionId: session }),
+        }, session === '__new__' ? t('新建并打开', 'Create & open') : t('在本地打开', 'Open here')),
       )
     }
 
@@ -247,13 +277,13 @@ window.__ModuleLoader__.load({
         } finally { setBusy(false) }
       }, [load])
 
-      const openRemote = React.useCallback(async (device, remoteSessionId) => {
+      const openRemote = React.useCallback(async (device, target) => {
         setNote(t('正在镜像远程会话…', 'Mirroring the remote session…'))
         try {
           const response = await fetch(`${API}/remote/devices/${encodeURIComponent(device.id)}/mirror`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ sessionId: remoteSessionId }),
+            body: JSON.stringify(target),
           })
           const body = await response.json()
           if (!response.ok) throw new Error(body?.error?.message || `HTTP ${response.status}`)

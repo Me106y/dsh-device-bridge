@@ -529,7 +529,22 @@ export async function dispatch(req, res, config, ctx) {
     // M1a: stored sessions of this device, and mirroring a peer's session.
     if (method === 'GET' && pathname === `${API_PREFIX}/remote/sessions`) {
       const remote = await loadRemote()
-      sendJson(res, 200, { sessions: await remote.listStoredSessions(ctx) })
+      const cwd = requestPath(req).searchParams.get('cwd')
+      sendJson(res, 200, { sessions: await remote.listStoredSessions(ctx, { cwd }) })
+      return
+    }
+
+    if (method === 'POST' && pathname === `${API_PREFIX}/remote/sessions`) {
+      const body = await readJson(req)
+      if (!body.cwd) { sendError(res, 400, 'bad-request', 'cwd is required.'); return }
+      const remote = await loadRemote()
+      sendJson(res, 200, await remote.createStoredSession(ctx, String(body.cwd)))
+      return
+    }
+
+    if (method === 'GET' && pathname === `${API_PREFIX}/remote/workspaces`) {
+      const remote = await loadRemote()
+      sendJson(res, 200, { workspaces: await remote.listStoredWorkspaces(ctx) })
       return
     }
 
@@ -544,7 +559,16 @@ export async function dispatch(req, res, config, ctx) {
     if (method === 'GET' && peerSessionsMatch) {
       if (!local) return void unauthorized(res)
       const remote = await loadRemote()
-      sendJson(res, 200, await remote.listDeviceSessions(decodeURIComponent(peerSessionsMatch[1])))
+      const cwd = requestPath(req).searchParams.get('cwd')
+      sendJson(res, 200, await remote.listDeviceSessions(decodeURIComponent(peerSessionsMatch[1]), cwd))
+      return
+    }
+
+    const peerWorkspacesMatch = new RegExp(`^${API_PREFIX}/remote/devices/([^/]+)/workspaces$`).exec(pathname)
+    if (method === 'GET' && peerWorkspacesMatch) {
+      if (!local) return void unauthorized(res)
+      const remote = await loadRemote()
+      sendJson(res, 200, await remote.listDeviceWorkspaces(decodeURIComponent(peerWorkspacesMatch[1])))
       return
     }
 
@@ -702,9 +726,14 @@ export async function dispatch(req, res, config, ctx) {
     if (method === 'POST' && mirrorMatch) {
       if (!local) return void unauthorized(res)
       const body = await readJson(req)
-      if (!body.sessionId) { sendError(res, 400, 'bad-request', 'sessionId is required.'); return }
+      if (!body.sessionId && !body.create) { sendError(res, 400, 'bad-request', 'sessionId or cwd is required.'); return }
       const remote = await loadRemote()
-      sendJson(res, 200, await remote.createMirror(ctx, decodeURIComponent(mirrorMatch[1]), String(body.sessionId)))
+      sendJson(res, 200, await remote.createMirror(
+        ctx,
+        decodeURIComponent(mirrorMatch[1]),
+        body.sessionId ? String(body.sessionId) : '',
+        { create: body.create === true, cwd: body.cwd ? String(body.cwd) : null },
+      ))
       return
     }
 
