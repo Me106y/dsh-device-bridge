@@ -17,6 +17,7 @@ window.__ModuleLoader__.load({
 
     const PANEL_ID = 'dsh-device-bridge'
     const API = '/dsh-device-bridge/v1'
+    const WECHAT_API = '/dsh-wechat-channel/api'
     const POLL_MS = 5000
     let pluginCtx = null
 
@@ -68,6 +69,11 @@ window.__ModuleLoader__.load({
       .ddb-hint { font-size:12px; color:var(--ddb-mute); line-height:1.5; }
       .ddb-code { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:11px; line-height:1.5; color:#3d3d3d;
         background:var(--ddb-soft); border-radius:10px; padding:10px 12px; white-space:pre-wrap; word-break:break-all; }
+      .ddb-qr-overlay { position:fixed; inset:0; background:rgba(0,0,0,.42); display:flex; align-items:center; justify-content:center; z-index:60; }
+      .ddb-qr-dialog { background:#fff; border-radius:18px; padding:22px 24px 20px; width:300px; box-shadow:0 24px 60px rgba(0,0,0,.28); text-align:center; }
+      .ddb-qr-title { font-size:15px; font-weight:600; margin:0 0 4px; }
+      .ddb-qr-hint { font-size:12px; color:var(--ddb-mute); margin:0 0 14px; line-height:1.5; }
+      .ddb-qr-img { width:224px; height:224px; border-radius:10px; border:1px solid var(--ddb-line); display:block; margin:0 auto; object-fit:contain; }
       @media (max-width:720px) {
         .ddb-page { padding:20px 18px 40px; }
         .ddb-ta { flex-wrap:wrap; }
@@ -164,6 +170,32 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function WechatRow({ status, onStart, onStop }) {
+      if (!status) return null
+      const connected = Boolean(status.ownerId)
+      const state = connected ? t('已连接', 'Connected')
+        : status.pairing?.qrDataUrl ? t('等待扫码', 'Waiting for scan')
+          : t('未连接', 'Not connected')
+      return h('div', { className: 'ddb-ta' },
+        h('div', { className: 'ddb-ta-main' },
+          h('div', { className: 'ddb-ta-title' },
+            h(Dot, { online: connected }),
+            t('微信', 'WeChat'),
+            h(Pill, null, state),
+            status.ownerId ? h('span', { className: 'ddb-count' }, status.ownerId) : null,
+          ),
+          h('div', { className: 'ddb-ta-meta' },
+            status.error ? h('span', { className: 'ddb-count' }, status.error) : null,
+            h('span', { className: 'ddb-count' }, t('手机微信绑定本机，在微信里选择工作区与会话', 'Bind your WeChat to this device; choose workspaces and sessions in chat')),
+          ),
+        ),
+        h('div', { className: 'ddb-ta-actions' },
+          !connected ? h('button', { className: 'ddb-btn primary', onClick: onStart }, t('扫码连接', 'Scan to connect')) : null,
+          connected ? h('button', { className: 'ddb-btn', onClick: onStop }, t('断开', 'Disconnect')) : null,
+        ),
+      )
+    }
+
     function DeviceCard({ device, onOpen, onAttach, onRemove }) {
       const online = device.online === true
       const paired = device.paired === true
@@ -229,24 +261,29 @@ window.__ModuleLoader__.load({
     }
 
     function Page() {
-      const [state, setState] = React.useState({ devices: [], tailscale: null, discovery: null, error: null })
+      const [state, setState] = React.useState({ devices: [], tailscale: null, wechat: null, discovery: null, error: null })
+      const [qr, setQr] = React.useState(null)
       const [note, setNote] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
       const [install, setInstall] = React.useState(null)
 
       const load = React.useCallback(async () => {
         try {
-          const [devicesResponse, tailscaleResponse] = await Promise.all([
+          const [devicesResponse, tailscaleResponse, wechatResponse] = await Promise.all([
             fetch(`${API}/devices`, { headers: { accept: 'application/json' } }),
             fetch(`${API}/tailscale`, { headers: { accept: 'application/json' } }),
+            fetch(`${WECHAT_API}/status`, { headers: { accept: 'application/json' } }).catch(() => null),
           ])
           if (!devicesResponse.ok) throw new Error(`HTTP ${devicesResponse.status}`)
           const devicesBody = await devicesResponse.json()
           const tailscaleBody = tailscaleResponse.ok ? await tailscaleResponse.json() : null
+          const wechatBody = wechatResponse && wechatResponse.ok ? await wechatResponse.json() : null
+          if (wechatBody?.ownerId) setQr(null)
           setState({
             devices: Array.isArray(devicesBody.devices) ? devicesBody.devices : [],
             discovery: devicesBody.discovery ?? null,
             tailscale: tailscaleBody,
+            wechat: wechatBody,
             error: null,
           })
         } catch (error) {
@@ -260,6 +297,35 @@ window.__ModuleLoader__.load({
         tick()
         const timer = setInterval(tick, POLL_MS)
         return () => { alive = false; clearInterval(timer) }
+      }, [load])
+
+      const startWechat = React.useCallback(async () => {
+        try {
+          const response = await fetch(`${WECHAT_API}/pairing/start`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}',
+          })
+          const body = await response.json()
+          if (!response.ok) throw new Error(body?.error || `HTTP ${response.status}`)
+          setQr(body.pairing?.qrDataUrl ?? null)
+          await load()
+        } catch (error) {
+          setNote(t('微信连接失败：', 'WeChat connect failed: ') + String(error?.message ?? error))
+        }
+      }, [load])
+
+      const stopWechat = React.useCallback(async () => {
+        try {
+          await fetch(`${WECHAT_API}/connection/stop`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}',
+          })
+          await load()
+        } catch (error) {
+          setNote(t('断开失败：', 'Disconnect failed: ') + String(error?.message ?? error))
+        }
       }, [load])
 
       const attachDevice = React.useCallback(async (device) => {
@@ -370,8 +436,23 @@ window.__ModuleLoader__.load({
             })
           : null,
 
+        state.wechat ? h(WechatRow, {
+          status: state.wechat,
+          onStart: () => void startWechat(),
+          onStop: () => void stopWechat(),
+        }) : null,
+
         state.error ? h('div', { className: 'ddb-alert' }, t('读取失败：', 'Failed to load: ') + state.error) : null,
         note ? h('div', { className: 'ddb-alert' }, note) : null,
+
+        state.qr ? h('div', { className: 'ddb-qr-overlay', onClick: () => setQr(null) },
+          h('div', { className: 'ddb-qr-dialog', onClick: (event) => event.stopPropagation() },
+            h('h3', { className: 'ddb-qr-title' }, t('用手机微信扫一扫', 'Scan with WeChat')),
+            h('p', { className: 'ddb-qr-hint' }, t('扫码并在手机上确认，本页会自动关闭。', 'Scan and confirm on your phone; this closes automatically.')),
+            h('img', { className: 'ddb-qr-img', src: state.qr, alt: 'WeChat QR' }),
+            h('button', { className: 'ddb-btn quiet', style: { marginTop: 14 }, onClick: () => setQr(null) }, t('关闭', 'Close')),
+          ),
+        ) : null,
 
         h('div', { className: 'ddb-section' },
           h('div', { className: 'ddb-section-head' },

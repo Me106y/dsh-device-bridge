@@ -56,14 +56,6 @@
     "@deepseek-ai/cordis": "~4.0.4"
   },
   "dsh": {
-    "client": {
-      "inject": [
-        "@deepseek-ai/dsh-client-ui-settings",
-        "@deepseek-ai/dsh-client-ui-layout",
-        "@deepseek-ai/dsh-api-session-controller"
-      ],
-      "platform": "web"
-    },
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
