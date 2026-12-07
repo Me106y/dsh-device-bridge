@@ -47,8 +47,8 @@ window.__ModuleLoader__.load({
       .ddb-device-name { font-size:15px; font-weight:600; letter-spacing:-.01em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .ddb-device-meta { display:flex; flex-wrap:wrap; gap:5px 14px; font-size:12px; color:var(--ddb-mute); }
       .ddb-device-actions { margin-top:auto; display:flex; flex-direction:column; gap:10px; }
-      .ddb-dot { width:7px; height:7px; border-radius:50%; flex:none; background:#0b0b0b; }
-      .ddb-dot.off { background:transparent; box-shadow:inset 0 0 0 1.5px var(--ddb-faint); }
+      .ddb-dot { width:8px; height:8px; border-radius:50%; flex:none; background:#1f9d55; box-shadow:0 0 0 3px rgba(31,157,85,.16); }
+      .ddb-dot.off { background:#d64545; box-shadow:0 0 0 3px rgba(214,69,69,.16); }
       .ddb-pill { font-size:11px; line-height:1; padding:5px 8px; border-radius:999px; background:var(--ddb-soft); color:#3d3d3d; white-space:nowrap; }
       .ddb-btn { display:inline-flex; align-items:center; justify-content:center; height:34px; padding:0 14px; border-radius:9px;
         border:1px solid var(--ddb-line); background:#fff; color:var(--ddb-ink); font:inherit; font-size:13px; font-weight:520;
