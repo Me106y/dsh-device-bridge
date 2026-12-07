@@ -452,11 +452,11 @@ window.__ModuleLoader__.load({
         state.error ? h('div', { className: 'ddb-alert' }, t('读取失败：', 'Failed to load: ') + state.error) : null,
         note ? h('div', { className: 'ddb-alert' }, note) : null,
 
-        state.qr ? h('div', { className: 'ddb-qr-overlay', onClick: () => setQr(null) },
+        qr ? h('div', { className: 'ddb-qr-overlay', onClick: () => setQr(null) },
           h('div', { className: 'ddb-qr-dialog', onClick: (event) => event.stopPropagation() },
             h('h3', { className: 'ddb-qr-title' }, t('用手机微信扫一扫', 'Scan with WeChat')),
             h('p', { className: 'ddb-qr-hint' }, t('扫码并在手机上确认，本页会自动关闭。', 'Scan and confirm on your phone; this closes automatically.')),
-            h('img', { className: 'ddb-qr-img', src: state.qr, alt: 'WeChat QR' }),
+            h('img', { className: 'ddb-qr-img', src: qr, alt: 'WeChat QR' }),
             h('button', { className: 'ddb-btn quiet', style: { marginTop: 14 }, onClick: () => setQr(null) }, t('关闭', 'Close')),
           ),
         ) : null,
