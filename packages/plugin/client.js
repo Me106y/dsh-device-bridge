@@ -306,8 +306,15 @@ window.__ModuleLoader__.load({
             headers: { 'content-type': 'application/json' },
             body: '{}',
           })
-          const body = await response.json()
-          if (!response.ok) throw new Error(body?.error || `HTTP ${response.status}`)
+          const body = await response.json().catch(() => ({}))
+          if (!response.ok) {
+            const detail = typeof body?.error === 'string'
+              ? body.error
+              : body?.error?.code
+                ? `${body.error.code}: ${body.error.message ?? ''}`
+                : `HTTP ${response.status}`
+            throw new Error(detail)
+          }
           setQr(body.pairing?.qrDataUrl ?? null)
           await load()
         } catch (error) {
