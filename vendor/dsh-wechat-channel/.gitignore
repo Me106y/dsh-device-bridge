@@ -1,0 +1,9 @@
+node_modules/
+*.tgz
+.runtime/
+coverage/
+.DS_Store
+
+.playwright-cli/
+
+.idea/
