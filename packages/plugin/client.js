@@ -303,7 +303,7 @@ window.__ModuleLoader__.load({
         try {
           const response = await fetch(`${WECHAT_API}/pairing/start`, {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: { 'content-type': 'application/json', 'x-dsh-wechat-channel': '1' },
             body: '{}',
           })
           const body = await response.json().catch(() => ({}))
@@ -326,7 +326,7 @@ window.__ModuleLoader__.load({
         try {
           await fetch(`${WECHAT_API}/connection/stop`, {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: { 'content-type': 'application/json', 'x-dsh-wechat-channel': '1' },
             body: '{}',
           })
           await load()
