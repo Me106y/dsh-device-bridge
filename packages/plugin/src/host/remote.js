@@ -720,6 +720,7 @@ async function ensureStub(ctx, device, session) {
     deviceId: device.id,
     deviceName: device.name,
     remoteSessionId: session.id,
+    title,
     status: 'idle',
     workspaceId,
   })
@@ -741,10 +742,10 @@ function ensureStream(ctx, localSessionId, target, mapping) {
  * Premirror the most recent sessions of one device so the ordinary catalog
  * (host workspace registry + session controller) lists them for WeChat.
  */
-export async function premirrorDevice(ctx, deviceId, { perWorkspace = 30, max = 30 } = {}) {
+export async function premirrorDevice(ctx, deviceId, { perWorkspace = 30, max = 30, force = false } = {}) {
   const device = deviceOf(loadState(), deviceId)
   const last = premirrorAt.get(deviceId) ?? 0
-  if (Date.now() - last < 60_000) return { created: 0, skipped: true }
+  if (!force && Date.now() - last < 60_000) return { created: 0, skipped: true }
   premirrorAt.set(deviceId, Date.now())
 
   const { workspaces } = await listDeviceWorkspaces(deviceId)

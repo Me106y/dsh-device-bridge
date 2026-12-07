@@ -690,7 +690,8 @@ export async function dispatch(req, res, config, ctx) {
     if (method === 'POST' && premirrorMatch) {
       if (!local) return void unauthorized(res)
       const remote = await loadRemote()
-      sendJson(res, 200, await remote.premirrorDevice(ctx, decodeURIComponent(premirrorMatch[1])))
+      const body = await readJson(req).catch(() => ({}))
+      sendJson(res, 200, await remote.premirrorDevice(ctx, decodeURIComponent(premirrorMatch[1]), { force: body.force === true }))
       return
     }
 
