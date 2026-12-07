@@ -303,6 +303,14 @@ export async function listDeviceSessions(deviceId, cwd = null) {
   }
 }
 
+/** Remote (device:session) -> local mirror session, so premirroring is idempotent. */
+const MIRROR_BY_REMOTE = Symbol.for('dsh-device-bridge.mirrorByRemote')
+const mirrorByRemote = (globalThis[MIRROR_BY_REMOTE] ??= new Map())
+
+/** Device id -> last premirror timestamp. */
+const PREMIRROR_AT = Symbol.for('dsh-device-bridge.premirrorAt')
+const premirrorAt = (globalThis[PREMIRROR_AT] ??= new Map())
+
 /** Live SSE watchers per remote session, and pending approval decisions. */
 const APPROVALS = Symbol.for('dsh-device-bridge.approvals')
 const approvalState = (globalThis[APPROVALS] ??= {
@@ -662,6 +670,100 @@ function startStream(ctx, localSessionId, target, fromSeq, mapping) {
     }
   }
   void loop()
+}
+
+async function registerPlaceholder(ctx, device, placeholder, workspaceName) {
+  try {
+    const registry = ctx.get?.('workspaceRegistry')
+    if (!registry?.create) return null
+    const workspace = await registry.create(placeholder, `${device.name || device.id} · ${workspaceName}`)
+    return workspace?.id ?? null
+  } catch {
+    return null
+  }
+}
+
+/** Create a lightweight stub for one remote session (no history until first use). */
+async function ensureStub(ctx, device, session) {
+  const key = `${device.id}:${session.id}`
+  const existing = mirrorByRemote.get(key)
+  if (existing) return existing
+
+  const placeholder = placeholderCwd(device.id, session.cwd ?? session.id)
+  const workspaceName = basename(session.cwd ?? '') || session.id.slice(0, 8)
+  const workspaceId = await registerPlaceholder(ctx, device, placeholder, workspaceName)
+  const mirrorUrl = new URL('./mirror.js', import.meta.url)
+  mirrorUrl.searchParams.set('t', String(Date.now()))
+  const mirror = await import(mirrorUrl.href)
+  const created = await mirror.createStubSession(ctx, { cwd: placeholder })
+
+  const title = session.title || t_untitled(session.id)
+  try {
+    mirror.stubSession(created.sessionId)?.append?.(['session/title', { title, messageSeqs: [], source: 'user' }])
+  } catch {}
+
+  const target = { device, remoteSessionId: session.id }
+  const mapping = { from: session.cwd ?? null, to: placeholder }
+  const recordFailure = (error) => setStatus(created.sessionId, {
+    status: 'degraded', lastError: String(error?.message ?? error),
+  })
+  mirror.setStubHooks(created.sessionId, {
+    prompt: (text, mode) => {
+      ensureStream(ctx, created.sessionId, target, mapping)
+      return promptRemote(target, text, mode)
+        .then(() => setStatus(created.sessionId, { lastError: null }))
+        .catch(recordFailure)
+    },
+    cancel: () => cancelRemote(target).catch(recordFailure),
+  })
+  setStatus(created.sessionId, {
+    deviceId: device.id,
+    deviceName: device.name,
+    remoteSessionId: session.id,
+    status: 'idle',
+    workspaceId,
+  })
+  mirrorByRemote.set(key, created.sessionId)
+  return created.sessionId
+}
+
+function t_untitled(id) {
+  return `会话 ${id.slice(0, 8)}`
+}
+
+/** Idempotently start the stream for a stub, catching up history first. */
+function ensureStream(ctx, localSessionId, target, mapping) {
+  if (mirrors.has(localSessionId)) return
+  startStream(ctx, localSessionId, target, -1, mapping)
+}
+
+/**
+ * Premirror the most recent sessions of one device so the ordinary catalog
+ * (host workspace registry + session controller) lists them for WeChat.
+ */
+export async function premirrorDevice(ctx, deviceId, { perWorkspace = 30, max = 30 } = {}) {
+  const device = deviceOf(loadState(), deviceId)
+  const last = premirrorAt.get(deviceId) ?? 0
+  if (Date.now() - last < 60_000) return { created: 0, skipped: true }
+  premirrorAt.set(deviceId, Date.now())
+
+  const { workspaces } = await listDeviceWorkspaces(deviceId)
+  let created = 0
+  for (const workspace of workspaces) {
+    if (created >= max) break
+    const { sessions } = await listDeviceSessions(deviceId, workspace.cwd)
+    for (const session of sessions.slice(0, perWorkspace)) {
+      if (created >= max) break
+      if (mirrorByRemote.has(`${device.id}:${session.id}`)) continue
+      try {
+        await ensureStub(ctx, device, { ...session, cwd: session.cwd ?? workspace.cwd })
+        created += 1
+      } catch {
+        // One bad session must not stop the rest of the catalog.
+      }
+    }
+  }
+  return { created, skipped: false }
 }
 
 function placeholderCwd(deviceId, sessionId) {

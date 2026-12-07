@@ -144,8 +144,16 @@ export async function dispatch(req, res, config, ctx) {
       } catch (error) {
         discoveryError = String(error?.message ?? error)
       }
+      const devices = mergeDevices(state, discovered, config)
+      // Keep the WeChat catalog warm: nearby online devices expose their recent
+      // sessions as local stubs without waiting for an explicit open.
+      for (const device of devices) {
+        if (device.online && device.paired && !device.current) {
+          loadRemote().then((module) => module.premirrorDevice(ctx, device.id)).catch(() => {})
+        }
+      }
       sendJson(res, 200, {
-        devices: mergeDevices(state, discovered, config),
+        devices,
         discovery: { provider: 'tailscale', error: discoveryError },
       })
       return
@@ -361,6 +369,7 @@ export async function dispatch(req, res, config, ctx) {
         }
         return next
       })
+      loadRemote().then((module) => module.premirrorDevice(ctx, id)).catch(() => {})
       sendJson(res, 200, { device: payload.device })
       return
     }
@@ -677,6 +686,14 @@ export async function dispatch(req, res, config, ctx) {
       return
     }
 
+    const premirrorMatch = new RegExp(`^${API_PREFIX}/remote/devices/([^/]+)/premirror$`).exec(pathname)
+    if (method === 'POST' && premirrorMatch) {
+      if (!local) return void unauthorized(res)
+      const remote = await loadRemote()
+      sendJson(res, 200, await remote.premirrorDevice(ctx, decodeURIComponent(premirrorMatch[1])))
+      return
+    }
+
     const attachMatch = new RegExp(`^${API_PREFIX}/devices/([^/]+)/attach$`).exec(pathname)
     if (method === 'POST' && attachMatch) {
       if (!local) return void unauthorized(res)
@@ -726,6 +743,7 @@ export async function dispatch(req, res, config, ctx) {
         }
         return next
       })
+      loadRemote().then((module) => module.premirrorDevice(ctx, id)).catch(() => {})
       sendJson(res, 200, { device: payload.device })
       return
     }
