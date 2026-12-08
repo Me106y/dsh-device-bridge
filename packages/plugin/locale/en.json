@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Device bridge",
-    "description": "Attach to a DSH running on another device and drive its sessions from this one.",
+    "description": "Discover DSH devices on your tailnet, drive their sessions from this one, and bridge them to WeChat.",
     "detail": "docs/DETAIL.md"
   },
   "deviceBridge": {

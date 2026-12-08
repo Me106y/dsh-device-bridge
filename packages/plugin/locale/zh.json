@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "设备桥",
-    "description": "接入另一台设备上正在运行的 DSH，并在本机驱动它的会话。",
+    "description": "发现同一 Tailscale 网络上的 DSH 设备，在本机驱动它们的会话，并可接入微信。",
     "detail": "docs/DETAIL.md"
   },
   "deviceBridge": {

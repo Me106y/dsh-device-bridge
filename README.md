@@ -1,107 +1,235 @@
 # dsh-device-bridge
 
-Attach this DeepSeek Harness to a DSH running on another device, and work in that device's sessions from here — same native conversation surface, execution stays on the other machine.
+> 用这台设备的 DSH 原生对话界面，接入并驱动另一台设备上正在运行的 DSH。会话、模型、工具、技能和工作区都在另一台设备，操作和观看都在这一台。
 
-**Status: M0 (self-use PoC).** M0 ships discovery, the Devices page, and the wire skeleton. Remote conversation mirroring is M1.
+**English:** Drive DeepSeek Harness sessions running on another device from your native DSH chat surface, over Tailscale — with an optional personal WeChat gateway.
 
-## Layout
+自用 PoC，已在 macOS（控制端）↔ Linux（被控端）双机跑通。适合一个人拥有多台设备、又不想在机器之间来回切窗口的场景。
 
-```
-packages/plugin/        installable DSH bundle (host + browser halves)
-  index.js              Host entry: /dsh-device-bridge routes on the shared web server
-  client.js             Browser artifact: sidebar entry + Devices page
-  src/host/             routes, state, Tailscale discovery
-  src/protocol.js       wire vocabulary (single source of truth for the Host half)
-  cordis.patch.yml      bundle patch (one row)
-  locale/               plugin-manager metadata (en, zh)
-  docs/DETAIL.md        plugin detail page
-scripts/check.mjs       static checks (manifest, locale, duplicated constants)
-PRD.md                  product requirements and decisions
-```
+---
 
-## Install (development)
+## 能做什么
 
-```sh
-node scripts/check.mjs
-```
+### 1. 自动发现并接入另一台设备
 
-Then install the bundle directory into the current profile with the plugin manager
-(`install_bundle`, target = absolute path of `packages/plugin`), or use
-**Plugins → Add plugin** and pick that directory. A profile change needs a Desktop
-restart before new JavaScript is loaded.
+- 同一 **Tailscale 账号**（同一 tailnet）下的设备会自动出现在侧边栏的 **设备** 页。
+- 在线状态用绿点/红点表示；同一账号的设备点「接入」即可，不需要配对码。
+- 设备卡显示名称、Tailscale 账号、插件版本和最后在线时间，可随时移除。
+- Tailscale 状态单独一行：未安装、未暴露、已就绪一眼可见。
 
-## What M0 does
+### 2. 在这台设备的原生界面里使用远程会话
 
-- Host: `handshake`, `devices`, `self`, `attach`, `pair/code`, `pair`, `pair/request`,
-  `devices/:id/revoke`, `probe`, and the M0 probe routes (`probe/mirror`, `probe/selftest`).
-- Pairing: the attached-to device mints a 6-digit code (attach switch gates it); the
-  controller posts its device id + public key and keeps the returned token.
-- Tailscale: the status card reports installed/ready state. On macOS, **Install Tailscale**
-  downloads the official package from `pkgs.tailscale.com`, verifies the published sha256
-  and Tailscale's Developer ID Installer signature, then runs `installer` through macOS's
-  administrator prompt and launches the app. Silent elevation is impossible by design;
-  Linux only prints the install command.
-- M0 probe (**Devices → M0 probe**): creates a stub session with a pre-registered Agent
-  and streams a synthetic turn. Verified on 2026-12-04: the native chat renders the
-  streamed answer and the durable message, with no local agent loop.
-- Discovery: same-user, online peers from `tailscale status --json`, probed over
-  `https://<peer>/dsh-device-bridge/v1/handshake`.
-- Client: **Devices** page in the left sidebar with cards (name, online state,
-  account, version) and a Remove action. **Start conversation** is disabled until M1.
+- 选择对方的工作区和最近会话，或直接在所选工作区新建会话。
+- 打开后会话进入本机的原生会话树，标题带设备/工作区信息；历史、流式回答、工具调用卡和普通的本地会话看起来一样。
+- 输入会转发到对方执行；「停止」会取消对方当前轮次。
+- 对方触发的审批请求会转发到本机的原生审批界面，回答后回传；180 秒无人处理按取消处理（fail-closed）。
+- 镜像连接断线后指数退避重连，并从对方补齐历史；对方离线时拒绝输入并提示。
+- 工具结果里引用、且位于工作区内的文件会被预取到本机占位目录，图片、PDF、Office 等可按原生方式预览；只读，不改对方文件。
 
-## Verified in M0 (2026-12-04)
+### 3. 把微信接进来（可选）
 
-- Mirrored-session probe: stub session + pre-registered Agent + synthetic stream renders in the native chat.
-- Tailnet surface: `handshake` answers over `https://<node>.<tailnet>.ts.net/dsh-device-bridge/v1/handshake`;
-  token-gated routes answer 401 without a paired token; pairing through the tailnet succeeds.
-- Dedicated loopback bridge listener (Q47) because `tailscale serve` strips the mount prefix and
-  makes proxied requests look like loopback.
-- Real two-device: the Mac discovers `rog` (Linux, same tailnet account) automatically and pairs
-  through `https://rog.tailc92fe1.ts.net`; both sides list the peer afterwards.
-- Approval forwarding is implemented with a fail-closed 180s timeout; the real
-  end-to-end UI path is **not yet verified** (needs an `ask`-policy turn).
-- Known gap: the bridge listener uses an ephemeral port, so a DSH restart leaves the existing
-  `tailscale serve` target stale until **Run serve** is pressed again.
+- 在 **设备** 页扫码绑定个人微信，之后不用再打开额外的微信页面。
+- 微信里选择工作区（在线设备的会话会以「设备 · 工作区」的形式出现）和最近会话，或新建会话，直接发文字；执行仍发生在被选中的设备上。
+- 在线设备最近的会话会被轻量索引到本机，微信里可以直接选到。
+- 支持上游微信通道的常用命令：`/switch`、`/status`、`/history`、`/rename`、`/stop`、`/approve`、`/deny`、`/answer`、`/help`。
 
-## One-shot host install (Linux)
+### 4. 安装辅助与安全设计
 
-On the machine that should be controlled:
+- macOS 上可一键安装 Tailscale：下载官方包，校验 sha256 和 Apple 开发者签名，再走系统管理员授权；不做静默提权。Linux 上给出安装命令。
+- 启动时自动校准 `tailscale serve`，把 `/dsh-device-bridge` 指到插件自己的 loopback 桥接端口。
+- 只暴露 `/dsh-device-bridge/*`；除握手和配对请求外，所有远程请求都要求已配对设备的 Bearer token。
+- 设备身份、token 等保存在 `$DSH_HOME/device-bridge/state.json`（0600）。
 
-```sh
-./scripts/install-agent.sh /abs/path/to/dsh-device-bridge/packages/plugin web 3081
-```
+---
 
-It checks Node >= 24.9, installs the bundle into the `web` profile, adds the bundle
-entry, and enables the systemd user service. Remove it with:
+## 怎么用
+
+### 环境要求
+
+| 项 | 要求 |
+|---|---|
+| 网络 | 两台设备登录**同一个 Tailscale 账号**；tailnet 已开启 MagicDNS 和 HTTPS Certificates |
+| DSH | `>= 0.2.2-rc.1 < 0.3.0`（实测 `0.2.2-rc.5`）；两端**协议版本**需一致，插件版本会显示在设备卡上 |
+| Node.js | `>= 22.19.0`（Linux 实测 Node 24.9+） |
+| 平台 | macOS 控制端 + Linux 被控端已验收；Windows 暂未验收 |
+| 被控端 | 可以是无图形界面的 `dsh --profile web`，能常驻即可 |
+
+> 插件依赖 Tailscale 做设备发现和加密传输，不支持没有 Tailscale 的直连、内建中继或 NAT 打洞。
+
+### 第 1 步：在两端安装插件
+
+两端都要装 `packages/plugin` 这个 bundle。
+
+**桌面端（推荐）**
+
+打开 DSH 的 **插件 → 添加插件**，选择本仓库的 `packages/plugin` 目录，然后重启 DSH / 刷新页面。
+
+**命令行**
 
 ```sh
-./scripts/uninstall-agent.sh web            # keep local device state
-./scripts/uninstall-agent.sh web --purge-state
+dsh plugin --profile <你的 profile> add /绝对路径/dsh-device-bridge/packages/plugin
 ```
 
-## Run the host as a service (Linux)
+并确认该 profile 的 `dsh.profile.bundles` 里包含 `dsh-device-bridge`，然后重启 DSH。
+
+**Linux 被控端（一条命令）**
 
 ```sh
-./scripts/install-linux-service.sh 3081
+./scripts/install-agent.sh /绝对路径/dsh-device-bridge/packages/plugin web 3081
 ```
 
-The script writes `~/.config/systemd/user/dsh-device-bridge.service`, enables it with
-`--no-open` (a service must not launch a browser), and starts it. With lingering enabled
-(`loginctl enable-linger $USER`) the host keeps running after logout.
-
-## Package the bundle
+脚本会检查 Node 版本、把 bundle 装进 `web` profile、写入并启动 systemd 用户服务（`--no-open`）。卸载：
 
 ```sh
-pnpm --dir packages/plugin pack
+./scripts/uninstall-agent.sh web                 # 保留本机设备状态
+./scripts/uninstall-agent.sh web --purge-state   # 连状态一起删除
 ```
 
-This produces `packages/plugin/dsh-device-bridge-<version>.tgz` containing only the host,
-client, locale, docs, icon, and patch files.
+更细的 Linux 步骤见 [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md)。
 
-## Security notes (M0)
+### 第 2 步：准备 Tailscale
 
-- Only `/dsh-device-bridge/*` is meant to be exposed (`tailscale serve` path mount).
-- Local-only routes reject non-loopback peers; the Tailscale handshake is open but
-  returns no secrets.
-- M0 keeps the device identity and tokens in `$DSH_HOME/device-bridge/state.json`
-  (0600). M1 moves them to the Harness credential service.
+两台设备都安装 Tailscale，并登录同一个账号：
+
+- macOS：在 **设备** 页点「安装 Tailscale」，按提示完成管理员授权。
+- Linux：按 [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md) 安装并执行 `tailscale up`。
+
+插件启动时会自动执行并校准：
+
+```sh
+tailscale serve --bg --set-path /dsh-device-bridge http://127.0.0.1:41309
+```
+
+如果设备页显示「尚未暴露」，点「启用服务」即可；当前命令也会显示在 Tailscale 那一行。
+
+### 第 3 步：接入并使用
+
+1. 两台设备的 DSH 都保持运行。
+2. 在控制端的 **设备** 页等待对方出现（发现轮询约每 10 秒一次，页面每 5 秒刷新）。
+3. 点对方卡片上的「接入」。
+4. 选择工作区 → 选择最近会话，或选「＋ 新会话」；点「在本地打开」/「新建并打开」。
+5. 会话会在本机原生对话页打开。正常发消息、停止、处理审批即可。
+
+对方离线时，卡片会变红，已有镜像保留只读窗口缓存；恢复在线后会自动重连并补齐历史。
+
+### 第 4 步：接入微信（可选，仅控制端）
+
+微信网关只需要装在**控制端**（也就是你平时打开 DSH 界面的那台机器）。被控端仍然只装设备桥。
+
+1. 把仓库里的微信通道 bundle 也装进同一个 profile，并加入 `dsh.profile.bundles`：
+
+   ```sh
+   dsh plugin --profile <你的 profile> add /绝对路径/dsh-device-bridge/vendor/dsh-wechat-channel
+   ```
+
+   重启 DSH 并刷新页面。
+
+2. 打开 **设备** 页，找到「微信」一行，点「扫码连接」。
+3. 用手机微信扫码并在手机上确认；页面会自动更新为已连接。
+4. 在微信里给 Bot 发任意一句话，按提示回复序号选择工作区/会话（也可以选新建）。
+5. 选择完成后直接发文字即可；远程会话目前只转发文本，图片/文件等跨设备内容尚未接通。
+
+微信端常用命令：
+
+| 命令 | 作用 |
+|---|---|
+| `/switch` | 重新选择工作区/会话 |
+| `/status` | 查看连接、当前工作区/会话和等待状态 |
+| `/history [n]` | 查看当前会话最近 n 轮对话 |
+| `/rename 新标题` | 重命名当前会话 |
+| `/stop` | 停止当前会话中微信发起的任务 |
+| `/approve <id>` / `/deny <id>` | 同意 / 拒绝审批 |
+| `/answer <id> 回答` | 回答提问 |
+| `/help` | 命令速查 |
+
+> 微信绑定后，拿到你微信的人就相当于拿到了控制端的执行权限（当前没有工作区白名单）。请保护好自己的微信账号。
+
+---
+
+## 工作原理
+
+```
+┌──────────── 控制端 A ────────────┐          ┌──────────── 被控端 B ────────────┐
+│ DSH Web / 原生对话界面            │          │ DSH Web（可无 GUI）               │
+│ ├ 设备页：发现、接入、状态         │ Tailscale │ ├ /dsh-device-bridge/v1/* 路由     │
+│ ├ 镜像会话：桩会话 + 事件注入      │◀─HTTPS──▶│ ├ 设备 token 校验                  │
+│ ├ 输入/停止/审批转发              │  + SSE    │ ├ 会话列表/历史/流/输入/停止       │
+│ └ 文件预取与预览                  │          │ └ 工作区文件字节（限制在会话 cwd） │
+│ 微信通道（可选）                  │          │                                   │
+└──────────────────────────────────┘          └───────────────────────────────────┘
+```
+
+- A 在本地创建一条「桩会话」，并预注册一个不调用模型的 RemoteAgent，挡住本地 agent loop。
+- B 的执行事件通过桥接流回 A，按原生 `SessionEvent` 追加，所以原生聊天栈能正常渲染历史和流式输出。
+- A 的输入、停止、审批回答通过桥接回传到 B；B 的模型、工具、skill、工作区全程不离开 B。
+- A 侧保留一条桩会话（含镜像事件和有界窗口缓存）用于原生渲染；长期内容仍以 B 的会话日志为准。
+
+---
+
+## 安全边界
+
+- 只服务同一个人的设备：**同一 Tailscale 账号**，不做多人共享、只读档位或团队协作。
+- 只暴露 `/dsh-device-bridge/*` 前缀；其余 DSH 路径不会通过 `tailscale serve` 暴露。
+- 除 `/handshake` 和 `/pair/request` 外，所有远程路由都要求已配对设备的 Bearer token；校验失败统一 401。
+- 审批超时按取消处理（fail-closed）；流断开或设备离线时不会被当作成功放行。
+- 微信网关没有工作区白名单，绑定即拥有控制端的执行能力；这是有意的取舍，请自行评估风险。
+- 插件状态文件 `state.json` 权限为 0600，不会离开本机。
+
+---
+
+## 已验证与已知限制
+
+**已验证**
+
+- macOS ↔ Linux 真实双设备：自动发现、同账号接入、互相列出已配对设备。
+- 远程会话只读镜像、发送、停止、流式输出、历史补齐。
+- 文件字节代理（sha256 一致、越权路径 403）和引用文件预取。
+- Linux systemd 用户服务常驻、`pnpm pack` 打包、安装/卸载脚本。
+- 微信扫码绑定；微信端可看到并选择在线设备的近期会话（M3.1）。
+
+**限制**
+
+- 真实审批的端到端 UI 仍未完整验收（转发逻辑和单测已通过）。
+- 微信端跨设备审批、图片/文件和产物回传尚未完整接通；上游微信通道的本地能力以其文档为准。
+- 不支持远程文件写入、远程终端、对方文件树、设置页/插件管理、会话跨设备迁移。
+- 不支持离线队列：断线时拒绝输入，恢复后重连补齐。
+- 协议版本不匹配的设备会被发现阶段过滤，不做降级兼容；插件版本只展示、不强制。
+- Windows 未验证。
+- 两侧都需要安装本插件；不安装的 DSH 不会出现在设备列表。
+
+更多排障记录见 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)。
+
+---
+
+## 打包与开发
+
+```sh
+node scripts/check.mjs          # 静态检查：manifest、locale、常量同步
+node --test test/*.mjs          # 单元测试
+pnpm --dir packages/plugin pack # 生成可安装的 tgz
+```
+
+目录：
+
+```
+packages/plugin/               设备桥 bundle（host + browser 两半）
+  index.js                     host 入口
+  client.js                    浏览器端：设备页
+  src/host/                    发现、配对、桥接、镜像、文件代理
+  src/protocol.js              协议常量
+  docs/DETAIL.md               插件详情页
+vendor/dsh-wechat-channel/     个人微信通道（vendored，MIT）
+scripts/                       Linux 安装、服务、静态检查
+docs/                          Linux 安装与排障
+PRD.md                         需求、决策与阶段验收记录
+```
+
+---
+
+## 文档
+
+- [Linux 安装](docs/INSTALL-LINUX.md)
+- [排障](docs/TROUBLESHOOTING.md)
+- [插件详情](packages/plugin/docs/DETAIL.md)
+- [产品需求与验证记录](PRD.md)
+- [微信通道上游说明](vendor/dsh-wechat-channel/README.md)

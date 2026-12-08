@@ -3,7 +3,7 @@
   "version": "0.1.0-m0",
   "private": true,
   "type": "module",
-  "description": "Access a running DSH on another device from this one, in the native conversation surface.",
+  "description": "Drive DeepSeek Harness sessions running on another device from your native chat surface, and bridge them to WeChat.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
