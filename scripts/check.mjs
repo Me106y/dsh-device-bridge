@@ -25,6 +25,17 @@ check(manifest.exports?.['./client'] === './client.js', 'client export missing')
 for (const file of ['index.js', 'client.js', 'cordis.patch.yml', 'icon.svg', 'docs/DETAIL.md']) {
   check(existsSync(join(plugin, file)), `missing ${file}`)
 }
+for (const file of [
+  'vendor/wechat/index.js',
+  'vendor/wechat/worker.js',
+  'vendor/wechat/LICENSE',
+  'vendor/wechat/UPSTREAM.md',
+]) {
+  check(existsSync(join(plugin, file)), `missing ${file}`)
+}
+check(manifest.files?.includes('vendor'), 'manifest files must include vendor')
+check(Boolean(manifest.dependencies?.qrcode), 'manifest must depend on qrcode')
+check(Boolean(manifest.dependencies?.['json-bigint']), 'manifest must depend on json-bigint')
 
 const protocol = readFileSync(join(plugin, 'src/protocol.js'), 'utf8')
 const client = readFileSync(join(plugin, 'client.js'), 'utf8')
@@ -50,6 +61,15 @@ const host = await import(join(plugin, 'index.js'))
 check(host.name === 'dsh-device-bridge', 'host name export mismatch')
 check(typeof host.apply === 'function', 'host apply export missing')
 check(Array.isArray(host.inject) && host.inject.includes('webServer'), 'host must inject webServer')
+check(Array.isArray(host.inject) && host.inject.includes('tools'), 'host must inject tools for WeChat')
+check(Array.isArray(host.inject) && host.inject.includes('connection'), 'host must inject connection for WeChat')
+
+const wechat = await import(join(plugin, 'vendor/wechat/index.js'))
+check(typeof wechat.apply === 'function', 'embedded WeChat apply export missing')
+check(Array.isArray(wechat.inject) && wechat.inject.includes('webServer'), 'embedded WeChat inject missing webServer')
+for (const name of wechat.inject ?? []) {
+  check(host.inject.includes(name), `host must inject ${name} for the embedded WeChat host`)
+}
 
 if (failures.length > 0) {
   console.error(`dsh-device-bridge: ${failures.length} check(s) failed`)

@@ -228,11 +228,13 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function TailscaleRow({ status, install, onInstall, onServe }) {
+    function TailscaleRow({ status, install, onInstall, onServe, onStart }) {
       const ready = Boolean(status.installed && status.running && status.reachable)
+      const stopped = status.stopped === true || (status.startable === true && status.running === false)
       const label = !status.installed ? t('未安装', 'Not installed')
-        : ready ? t('已就绪', 'Ready')
-          : t('尚未暴露', 'Not exposed')
+        : stopped ? t('未启动', 'Not running')
+          : ready ? t('已就绪', 'Ready')
+            : t('尚未暴露', 'Not exposed')
       return h('div', { className: 'ddb-ta' },
         h('div', { className: 'ddb-ta-main' },
           h('div', { className: 'ddb-ta-title' },
@@ -252,7 +254,11 @@ window.__ModuleLoader__.load({
               h('button', { className: 'ddb-btn primary', disabled: install?.status === 'running', onClick: onInstall },
                 t('安装 Tailscale', 'Install Tailscale')),
             )
-          : status.installed && !status.reachable
+          : stopped && status.startable
+            ? h('div', { className: 'ddb-ta-actions' },
+                h('button', { className: 'ddb-btn primary', onClick: onStart }, t('启动 Tailscale', 'Start Tailscale')),
+              )
+            : status.installed && !status.reachable
             ? h('div', { className: 'ddb-ta-actions' },
                 h('button', { className: 'ddb-btn primary', onClick: onServe }, t('启用服务', 'Enable serve')),
               )
@@ -421,6 +427,21 @@ window.__ModuleLoader__.load({
         }
       }, [load])
 
+      const startTailscale = React.useCallback(async () => {
+        setNote(null)
+        try {
+          const response = await fetch(`${API}/tailscale/start`, { method: 'POST' })
+          const body = await response.json()
+          if (!response.ok || body.ok === false) {
+            throw new Error(body?.stderr || body?.error?.message || `HTTP ${response.status}`)
+          }
+          setNote(t('正在启动 Tailscale，稍后自动刷新…', 'Starting Tailscale; refreshing shortly…'))
+          setTimeout(() => void load(), 2500)
+        } catch (error) {
+          setNote(t('启动失败：', 'Start failed: ') + String(error?.message ?? error))
+        }
+      }, [load])
+
       const devices = state.devices
       return h('div', { className: 'ddb-page' },
         h('div', { className: 'ddb-header' },
@@ -440,6 +461,7 @@ window.__ModuleLoader__.load({
               install,
               onInstall: () => void installTailscale(),
               onServe: () => void configureServe(),
+              onStart: () => void startTailscale(),
             })
           : null,
 

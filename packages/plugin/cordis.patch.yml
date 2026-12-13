@@ -1,4 +1,5 @@
 # dsh-device-bridge: host half. The client half is declared by dsh.client.
+# The WeChat channel host is embedded; set wechat: false to disable it.
 - insert:
     - id: dsh-device-bridge
       name: 'dsh-device-bridge'
@@ -8,3 +9,5 @@
         discovery: tailscale
         bridgePort: 41309
         deviceName: ''
+        wechat: true
+        wechatAutoStart: true

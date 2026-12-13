@@ -15,7 +15,7 @@
 - 同一 **Tailscale 账号**（同一 tailnet）下的设备会自动出现在侧边栏的 **设备** 页。
 - 在线状态用绿点/红点表示；同一账号的设备点「接入」即可，不需要配对码。
 - 设备卡显示名称、Tailscale 账号、插件版本和最后在线时间，可随时移除。
-- Tailscale 状态单独一行：未安装、未暴露、已就绪一眼可见。
+- Tailscale 状态单独一行：未安装、未启动、未暴露、已就绪一眼可见。
 
 ### 2. 在这台设备的原生界面里使用远程会话
 
@@ -28,6 +28,7 @@
 
 ### 3. 把微信接进来（可选）
 
+- 微信通道已内置在设备桥 bundle 里，安装设备桥就够了，不需要再单独安装 `dsh-wechat-channel`。
 - 在 **设备** 页扫码绑定个人微信，之后不用再打开额外的微信页面。
 - 微信里选择工作区（在线设备的会话会以「设备 · 工作区」的形式出现）和最近会话，或新建会话，直接发文字；执行仍发生在被选中的设备上。
 - 在线设备最近的会话会被轻量索引到本机，微信里可以直接选到。
@@ -49,7 +50,7 @@
 | 项 | 要求 |
 |---|---|
 | 网络 | 两台设备登录**同一个 Tailscale 账号**；tailnet 已开启 MagicDNS 和 HTTPS Certificates |
-| DSH | `>= 0.2.2-rc.1 < 0.3.0`（实测 `0.2.2-rc.5`）；两端**协议版本**需一致，插件版本会显示在设备卡上 |
+| DSH | `>= 0.2.2-rc.1 < 0.4.0`（实测 `0.2.2-rc.5`、`0.3.0-rc.1`）；两端**协议版本**需一致，插件版本会显示在设备卡上 |
 | Node.js | `>= 22.19.0`（Linux 实测 Node 24.9+） |
 | 平台 | macOS 控制端 + Linux 被控端已验收；Windows 暂未验收 |
 | 被控端 | 可以是无图形界面的 `dsh --profile web`，能常驻即可 |
@@ -58,7 +59,9 @@
 
 ### 第 1 步：在两端安装插件
 
-两端都要装 `packages/plugin` 这个 bundle。
+两端都要装 `packages/plugin` 这个 bundle（已包含微信通道）。
+
+> 安装或更新 bundle 后请重启 DSH，而不只是刷新页面：设备桥路由和内置微信通道都在 host 半，只有重启才会加载新代码。
 
 **桌面端（推荐）**
 
@@ -100,7 +103,7 @@ dsh plugin --profile <你的 profile> add /绝对路径/dsh-device-bridge/packag
 tailscale serve --bg --set-path /dsh-device-bridge http://127.0.0.1:41309
 ```
 
-如果设备页显示「尚未暴露」，点「启用服务」即可；当前命令也会显示在 Tailscale 那一行。
+如果设备页显示「未启动」，点「启动 Tailscale」（macOS）；显示「尚未暴露」时点「启用服务」。当前命令也会显示在 Tailscale 那一行。
 
 ### 第 3 步：接入并使用
 
@@ -112,22 +115,16 @@ tailscale serve --bg --set-path /dsh-device-bridge http://127.0.0.1:41309
 
 对方离线时，卡片会变红，已有镜像保留只读窗口缓存；恢复在线后会自动重连并补齐历史。
 
-### 第 4 步：接入微信（可选，仅控制端）
+### 第 4 步：接入微信（内置，可选）
 
-微信网关只需要装在**控制端**（也就是你平时打开 DSH 界面的那台机器）。被控端仍然只装设备桥。
+微信通道随设备桥一起加载，不需要单独安装。只需要在**控制端**（你平时打开 DSH 界面的那台机器）做微信绑定；被控端不用扫码。
 
-1. 把仓库里的微信通道 bundle 也装进同一个 profile，并加入 `dsh.profile.bundles`：
+1. 打开 **设备** 页，找到「微信」一行，点「扫码连接」。
+2. 用手机微信扫码并在手机上确认；页面会自动更新为已连接。
+3. 在微信里给 Bot 发任意一句话，按提示回复序号选择工作区/会话（也可以选新建）。
+4. 选择完成后直接发文字即可；远程会话目前只转发文本，图片/文件等跨设备内容尚未接通。
 
-   ```sh
-   dsh plugin --profile <你的 profile> add /绝对路径/dsh-device-bridge/vendor/dsh-wechat-channel
-   ```
-
-   重启 DSH 并刷新页面。
-
-2. 打开 **设备** 页，找到「微信」一行，点「扫码连接」。
-3. 用手机微信扫码并在手机上确认；页面会自动更新为已连接。
-4. 在微信里给 Bot 发任意一句话，按提示回复序号选择工作区/会话（也可以选新建）。
-5. 选择完成后直接发文字即可；远程会话目前只转发文本，图片/文件等跨设备内容尚未接通。
+> 如果你之前把 `dsh-wechat-channel` 作为独立 bundle 安装过，请从 profile 的 `dsh.profile.bundles` 中移除它（或停用），再重启 DSH。两个宿主会争抢同一个本地锁；移除后由设备桥内置的通道接管，原有微信绑定与数据仍在 `$DSH_HOME/plugins/wechat-channel`。
 
 微信端常用命令：
 
@@ -185,6 +182,8 @@ tailscale serve --bg --set-path /dsh-device-bridge http://127.0.0.1:41309
 - 远程会话只读镜像、发送、停止、流式输出、历史补齐。
 - 文件字节代理（sha256 一致、越权路径 403）和引用文件预取。
 - Linux systemd 用户服务常驻、`pnpm pack` 打包、安装/卸载脚本。
+- 单个设备桥 bundle 能同时注册设备桥和内置微信宿主（集成测试覆盖路由与 `wechat_send_attachment` 工具）。
+- 内置微信宿主在 DSH `0.3.0-rc.1` 上完成兼容适配，扫码接口、状态与目录接口已实测。
 - 微信扫码绑定；微信端可看到并选择在线设备的近期会话（M3.1）。
 
 **限制**
@@ -204,6 +203,7 @@ tailscale serve --bg --set-path /dsh-device-bridge http://127.0.0.1:41309
 ## 打包与开发
 
 ```sh
+pnpm install                   # 安装插件依赖（qrcode、json-bigint）
 node scripts/check.mjs          # 静态检查：manifest、locale、常量同步
 node --test test/*.mjs          # 单元测试
 pnpm --dir packages/plugin pack # 生成可安装的 tgz
@@ -218,7 +218,8 @@ packages/plugin/               设备桥 bundle（host + browser 两半）
   src/host/                    发现、配对、桥接、镜像、文件代理
   src/protocol.js              协议常量
   docs/DETAIL.md               插件详情页
-vendor/dsh-wechat-channel/     个人微信通道（vendored，MIT）
+  vendor/wechat/               内置个人微信通道 host（上游构建产物，MIT）
+vendor/dsh-wechat-channel/     微信通道上游快照（供对照/升级，不再安装）
 scripts/                       Linux 安装、服务、静态检查
 docs/                          Linux 安装与排障
 PRD.md                         需求、决策与阶段验收记录

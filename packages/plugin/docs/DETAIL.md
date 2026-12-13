@@ -2,7 +2,7 @@
 
 Attach this DSH to another device that runs DSH with this plugin installed, and work in that device's sessions from here. The session really runs on the other device: its model, tools, skills and workspace stay there. This device shows the conversation in the native chat surface and forwards your input.
 
-A personal WeChat gateway is included as an optional extra: bind WeChat from the Devices page, then choose a workspace (remote ones are labelled with the device name) and session in chat.
+A personal WeChat gateway is built into this bundle: bind WeChat from the Devices page, then choose a workspace (remote ones are labelled with the device name) and session in chat.
 
 ## What it does
 
@@ -12,12 +12,12 @@ A personal WeChat gateway is included as an optional extra: bind WeChat from the
 - **Reconnect**: a dropped mirror retries with exponential backoff and catches up from the peer's history. Offline devices reject input.
 - **File previews**: files referenced by the mirrored events and located inside the workspace are prefetched into a local placeholder directory, so images, PDFs and Office files can be opened by the native preview. Remote files are read-only.
 - **Tailscale helpers**: the status row reports installed/ready state, can install Tailscale on macOS (official package, sha256 and Apple signature checks, then the system administrator prompt; never silent elevation), and shows the exact command on other platforms. The plugin reconciles `tailscale serve --set-path /dsh-device-bridge` on startup.
-- **WeChat (optional)**: scan from the Devices page, then pick a workspace (remote ones are labelled with the device name) and a recent session in WeChat and send text messages. `/switch`, `/status`, `/history`, `/rename`, `/stop`, `/approve`, `/deny`, `/answer` and `/help` are available.
+- **WeChat (built in, optional)**: scan from the Devices page, then pick a workspace (remote ones are labelled with the device name) and a recent session in WeChat and send text messages. `/switch`, `/status`, `/history`, `/rename`, `/stop`, `/approve`, `/deny`, `/answer` and `/help` are available.
 
 ## Requirements
 
 - Both devices are on the same Tailscale account (same tailnet), with MagicDNS and HTTPS certificates enabled.
-- Both devices run DSH `>= 0.2.2-rc.1 < 0.3.0` with this plugin. Protocol versions must match; a mismatch is filtered out during discovery. Verified against `0.2.2-rc.5`.
+- Both devices run DSH `>= 0.2.2-rc.1 < 0.4.0` with this plugin. Protocol versions must match; a mismatch is filtered out during discovery. Verified against `0.2.2-rc.5` and `0.3.0-rc.1`.
 - Node.js `>= 22.19.0` (the Linux host was verified on Node 24.9+).
 - The verified combination is macOS (controlling) ↔ Linux (controlled). Windows is untested.
 - The controlled device can be a headless `dsh --profile web` host.
@@ -27,7 +27,7 @@ A personal WeChat gateway is included as an optional extra: bind WeChat from the
 1. Install this bundle into the profile on **both** devices, then restart DSH. On Linux, `scripts/install-agent.sh /abs/path/to/packages/plugin web 3081` also creates a systemd user service.
 2. Install and sign in to Tailscale on both devices. The plugin exposes only `/dsh-device-bridge/*` through `tailscale serve`.
 3. Open **Devices** on the controlling device, wait for the peer, press **Attach**, choose a workspace and session, then open it.
-4. To use WeChat, also install `vendor/dsh-wechat-channel` into the controlling device's profile, restart, press **Scan to connect** in the Devices page, and scan with your phone.
+4. To use WeChat, press **Scan to connect** in the Devices page and scan with your phone. The WeChat host is part of this bundle; do not enable a separate `dsh-wechat-channel` bundle at the same time, since both use the same local host lock.
 
 The full step-by-step guide, command-line examples and troubleshooting live in the repository README and `docs/`.
 

@@ -202,10 +202,17 @@ export async function dispatch(req, res, config, ctx) {
           installUrl: 'https://tailscale.com/download',
         })
       } catch (error) {
+        const message = String(error?.message ?? error)
+        const attemptsText = (error?.attempts ?? []).join('\n')
+        // The CLI reports a stopped backend on stderr, while `runStatus` wraps it
+        // into a generic error. Detect the stopped state from either place.
+        const stopped = /tailscale is stopped|not running|stopped/i.test(`${message}\n${attemptsText}`)
         sendJson(res, 200, {
           installed: tailscaleInstalled(),
           running: false,
-          error: String(error?.message ?? error),
+          stopped,
+          startable: process.platform === 'darwin' && tailscaleInstalled(),
+          error: message,
           attempts: error?.attempts ?? [],
           diagnostics: {
             platform: process.platform,
@@ -220,6 +227,23 @@ export async function dispatch(req, res, config, ctx) {
           command,
           installUrl: 'https://tailscale.com/download',
         })
+      }
+      return
+    }
+
+    if (method === 'POST' && pathname === `${API_PREFIX}/tailscale/start`) {
+      if (!local) return void unauthorized(res)
+      if (process.platform !== 'darwin') {
+        sendError(res, 400, 'bad-request', 'Starting Tailscale automatically is macOS-only; start it on this host.')
+        return
+      }
+      const { execFile } = await import('node:child_process')
+      const { promisify } = await import('node:util')
+      try {
+        await promisify(execFile)('open', ['-a', 'Tailscale'], { timeout: 10_000 })
+        sendJson(res, 200, { ok: true })
+      } catch (error) {
+        sendJson(res, 200, { ok: false, stderr: String(error?.stderr ?? error?.message ?? error) })
       }
       return
     }
@@ -769,4 +793,3 @@ export async function dispatch(req, res, config, ctx) {
     sendError(res, error?.status ?? 500, error?.code ?? 'bad-request', String(error?.message ?? error))
   }
 }
-

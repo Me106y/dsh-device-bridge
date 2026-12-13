@@ -2,6 +2,22 @@
 
 Verified failures from the first two-device bring-up.
 
+## The Devices page says "Tailscale is stopped"
+
+The Tailscale backend is not running, so `tailscale serve` cannot configure the
+tailnet route. Start the Tailscale app; on macOS the Devices page now offers a
+**Start Tailscale** button for this case. The plugin deliberately does not
+silently start a stopped backend on Linux.
+
+## The WeChat row is missing
+
+The WeChat host is built into `dsh-device-bridge` since this version. Restart DSH
+after updating the bundle, and do not enable a separate `dsh-wechat-channel`
+bundle at the same time: both use `$DSH_HOME/plugins/wechat-channel/host.lock`.
+The old standalone bundle is also rejected by DSH 0.3 because its peer range
+stops below `0.3.0`; the embedded host carries the small 0.3 compatibility
+patches instead.
+
 ## `tailscale-not-installed` although Tailscale is installed
 
 The Tailscale CLI falls back to launching the GUI when `TERM` is absent, and a

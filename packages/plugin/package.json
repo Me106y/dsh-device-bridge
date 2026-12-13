@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "description": "Drive DeepSeek Harness sessions running on another device from your native chat surface, and bridge them to WeChat.",
+  "dependencies": {
+    "json-bigint": "1.0.0",
+    "qrcode": "1.5.4"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -14,6 +18,7 @@
     "index.js",
     "client.js",
     "src",
+    "vendor",
     "cordis.patch.yml",
     "icon.svg",
     "locale",
@@ -36,6 +41,6 @@
   },
   "engines": {
     "node": ">=22.19.0",
-    "dsh": ">=0.2.2-rc.1 <0.3.0"
+    "dsh": ">=0.2.2-rc.1 <0.4.0"
   }
 }
